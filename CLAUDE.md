@@ -1,0 +1,3 @@
+- Do not use em dashes
+- Commit after each task you finish
+- Commit messages: do not go into technical details, do not include "Co-authored by .." line
