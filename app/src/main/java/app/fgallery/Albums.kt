@@ -27,7 +27,12 @@ class Albums(private val activity: Activity, private val ui: Ui, private val thu
     private var all: List<Album> = emptyList()
     private var shown: List<Album> = emptyList()
     private var ambiguous: Set<String> = emptySet()
-    private val find = ui.input(activity.getString(R.string.find_album))
+    private val find = ui.input(activity.getString(R.string.find_album)).apply {
+        setCompoundDrawablesRelativeWithIntrinsicBounds(ui.icon(R.drawable.search, ui.muted), null, null, null)
+        compoundDrawablePadding = ui.dp(10)
+        setPadding(ui.dp(14), 0, ui.dp(48), 0)
+    }
+    private val clear = ui.iconButton(R.drawable.close, R.string.clear, ui.muted) { find.setText("") }.apply { visibility = GONE }
     private val none = ui.text(activity.getString(R.string.no_album), 15f, ui.muted).apply { gravity = Gravity.CENTER; visibility = GONE }
     private val cells = Cells()
     private val grid = GridView(activity).apply {
@@ -49,7 +54,10 @@ class Albums(private val activity: Activity, private val ui: Ui, private val thu
         orientation = VERTICAL
         addView(ui.row().apply {
             setPadding(ui.dp(14), ui.dp(8), ui.dp(4), ui.dp(8))
-            addView(find, LayoutParams(0, WRAP_CONTENT, 1f))
+            addView(FrameLayout(activity).apply {
+                addView(find, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+                addView(clear, FrameLayout.LayoutParams(ui.dp(48), ui.dp(48), Gravity.END or Gravity.CENTER_VERTICAL))
+            }, LayoutParams(0, WRAP_CONTENT, 1f))
             buttons.forEach(::addView)
         })
         addView(FrameLayout(activity).apply {
@@ -63,6 +71,10 @@ class Albums(private val activity: Activity, private val ui: Ui, private val thu
         })
     }
 
+    /** Room for the system's bar below the last album, where nothing else covers it. */
+    var below = 0
+        set(v) { field = v; grid.setPadding(ui.dp(14), ui.dp(6), ui.dp(14), ui.dp(16) + v) }
+
     fun show(albums: List<Album>) {
         all = albums
         ambiguous = albums.groupBy { it.name.lowercase() }.filterValues { it.size > 1 }.keys
@@ -70,6 +82,7 @@ class Albums(private val activity: Activity, private val ui: Ui, private val thu
     }
 
     private fun filter() {
+        clear.visibility = if (find.text.isEmpty()) GONE else VISIBLE
         val words = find.text.toString().trim().lowercase()
         shown = all.filter { words in it.path.lowercase() }
         none.visibility = if (shown.isEmpty() && words != "") VISIBLE else GONE

@@ -10,6 +10,7 @@
     <string name="close">Close</string>
     <string name="share">Share</string>
     <string name="favourite">Favourite</string>
+    <string name="clear">Clear</string>
     <string name="find_album">Find an album</string>
     <string name="no_album">No album has that name.</string>
     <string name="show_in_photos">Show in Photos</string>

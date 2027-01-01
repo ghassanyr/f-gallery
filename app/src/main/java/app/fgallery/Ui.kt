@@ -70,9 +70,20 @@ class Ui(private val activity: Activity) {
         setOnClickListener { action() }
     }
 
-    fun tab(label: String, action: () -> Unit) = text(label, 15f, muted, bold = true).apply {
-        gravity = Gravity.CENTER
+    /** A picture above its name. [mark] says which one is open. */
+    fun tab(label: String, action: () -> Unit) = text(label, 12f, muted, bold = true).apply {
+        gravity = Gravity.CENTER_HORIZONTAL
+        setPadding(0, dp(9), 0, 0)
+        compoundDrawablePadding = dp(2)
+        maxLines = 1
         tappable(action)
+    }
+
+    fun mark(tab: TextView, resource: Int, open: Boolean) {
+        val color = if (open) accent else muted
+        tab.setTextColor(color)
+        tab.setCompoundDrawablesRelativeWithIntrinsicBounds(null, icon(resource, color), null, null)
+        tab.isSelected = open
     }
 
     /** The [primary] one is what most people came for. There is one on a screen at most. */

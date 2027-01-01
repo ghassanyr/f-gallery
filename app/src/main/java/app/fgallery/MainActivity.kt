@@ -36,7 +36,7 @@ class MainActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
 
     private lateinit var body: FrameLayout
-    private lateinit var tabs: List<View>
+    private lateinit var tabs: List<android.widget.TextView>
     private lateinit var bar: LinearLayout
     private lateinit var viewer: Viewer
     private lateinit var actions: LinearLayout
@@ -48,6 +48,8 @@ class MainActivity : Activity() {
     private val photosGrid by lazy { grid() }
     private val albumGrid by lazy { grid() }
     private val favouritesGrid by lazy { grid() }
+    private val photosPage by lazy { titled(photosGrid, R.string.tab_photos, ui.iconButton(R.drawable.settings, R.string.settings, ui.muted) { openSettings() }) }
+    private val favouritesPage by lazy { titled(favouritesGrid, R.string.tab_favourites) }
     private val albums by lazy {
         Albums(this, ui, gallery.thumbs, listOf(
             ui.iconButton(R.drawable.delete, R.string.trash, ui.muted) { go(Page.TRASH) },
@@ -61,6 +63,8 @@ class MainActivity : Activity() {
     private var albumList: List<Album> = emptyList()
     private var topInset = 0
     private var bottomInset = 0
+    private var typing = false      // the keyboard is open
+    private var settingsFrom = Page.PHOTOS
     private var backCallback: OnBackInvokedCallback? = null
     private var statusText: android.widget.TextView? = null
     private var backupText: android.widget.TextView? = null
@@ -78,7 +82,7 @@ class MainActivity : Activity() {
         }
         bar = LinearLayout(this).apply {
             setBackgroundColor(ui.raised)
-            tabs.forEach { addView(it, LinearLayout.LayoutParams(0, ui.dp(52), 1f)) }
+            tabs.forEach { addView(it, LinearLayout.LayoutParams(0, ui.dp(BAR), 1f)) }
         }
         notice = LinearLayout(this).apply { gravity = Gravity.CENTER; visibility = View.GONE }
         counter = ui.text("", 16f, ui.ink, bold = true)
@@ -135,8 +139,8 @@ class MainActivity : Activity() {
             bottomInset = bars.bottom
             placeNotice()
             bar.setPadding(0, 0, 0, bars.bottom)
-            bar.visibility = if (keyboard > bars.bottom) View.GONE else View.VISIBLE
-            screen.setPadding(bars.left, 0, bars.right, if (keyboard > bars.bottom) keyboard else 0)
+            typing = keyboard > bars.bottom
+            screen.setPadding(bars.left, 0, bars.right, if (typing) keyboard else 0)
             actions.setPadding(ui.dp(4), bars.top, ui.dp(4), 0)
             applyInset()
             insets
@@ -157,6 +161,26 @@ class MainActivity : Activity() {
         onSelection = ::selectionChanged
     }
 
+    /** Photos below a title that scrolls away with them. */
+    private fun titled(grid: PhotoGrid, name: Int, button: View? = null): FrameLayout {
+        val height = ui.dp(56)
+        val row = ui.row().apply {
+            setPadding(ui.dp(14), 0, ui.dp(4), 0)
+            addView(ui.text(getString(name), 24f, ui.ink, bold = true), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            button?.let(::addView)
+        }
+        grid.lead = height
+        grid.onMoved = { at, seen ->
+            row.translationY = -at
+            row.alpha = seen
+            row.visibility = if (at < height && seen > 0) View.VISIBLE else View.INVISIBLE
+        }
+        return FrameLayout(this).apply {
+            addView(grid, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            addView(FrameLayout(this@MainActivity).apply { addView(row, FrameLayout.LayoutParams(MATCH_PARENT, height)) }, FrameLayout.LayoutParams(MATCH_PARENT, height))
+        }
+    }
+
     private fun currentGrid() = when (page) {
         Page.PHOTOS -> photosGrid
         Page.FAVOURITES -> favouritesGrid
@@ -168,6 +192,10 @@ class MainActivity : Activity() {
         photosGrid.above = topInset
         favouritesGrid.above = topInset
         if (page == Page.ALBUMS) albums.setPadding(0, topInset, 0, 0)
+        for (p in listOf(photosPage, favouritesPage)) p.getChildAt(1).run { layoutParams = (layoutParams as FrameLayout.LayoutParams).apply { topMargin = topInset } }
+        // Another tab would give up the choice of an album.
+        bar.visibility = if (typing || page == Page.PICK) View.GONE else View.VISIBLE
+        if (page == Page.PICK) picker?.below = if (typing) 0 else bottomInset
         if (page in listOf(Page.ALBUM, Page.SETTINGS, Page.MISSING, Page.TRASH, Page.PICK)) body.getChildAt(0)?.setPadding(0, topInset, 0, 0)
     }
 
@@ -215,12 +243,13 @@ class MainActivity : Activity() {
         page = target
         statusText = null
         backupText = null
-        val selected = when (target) { Page.PHOTOS -> 0; Page.FAVOURITES -> 2; else -> 1 }
-        tabs.forEachIndexed { i, t -> (t as android.widget.TextView).setTextColor(if (i == selected) ui.accent else ui.muted) }
+        val selected = when (if (target == Page.SETTINGS || target == Page.MISSING) settingsFrom else target) { Page.PHOTOS -> 0; Page.FAVOURITES -> 2; else -> 1 }
+        val icons = listOf(R.drawable.photos, R.drawable.albums, if (selected == 2) R.drawable.heart_full else R.drawable.heart)
+        tabs.forEachIndexed { i, t -> ui.mark(t, icons[i], i == selected) }
         body.removeAllViews()
         body.addView(when (target) {
-            Page.PHOTOS -> photosGrid
-            Page.FAVOURITES -> favouritesGrid
+            Page.PHOTOS -> photosPage
+            Page.FAVOURITES -> favouritesPage
             Page.ALBUMS -> albums
             Page.ALBUM -> albumPage()
             Page.SETTINGS -> settingsPage()
@@ -298,7 +327,7 @@ class MainActivity : Activity() {
     private fun showMissing() = albumGrid.show(gallery.missing.all.sortedByDescending { it.taken })
 
     private fun placeNotice() {
-        val room = bottomInset + ui.dp(if (viewer.open) 64 else 66)
+        val room = bottomInset + ui.dp(if (viewer.open) 64 else BAR + 14)
         notice.layoutParams = (notice.layoutParams as FrameLayout.LayoutParams).apply { setMargins(ui.dp(14), 0, ui.dp(14), room) }
         if (::bar.isInitialized) showNotice()
     }
@@ -404,7 +433,10 @@ class MainActivity : Activity() {
 
     // ------------------------------------------------------------ settings
 
-    private fun openSettings() = go(Page.SETTINGS)
+    private fun openSettings() {
+        settingsFrom = if (page == Page.ALBUMS) Page.ALBUMS else Page.PHOTOS
+        go(Page.SETTINGS)
+    }
 
     private fun settingsPage(): View {
         val address = ui.input(getString(R.string.endpoint), store.endpoint)
@@ -474,7 +506,7 @@ class MainActivity : Activity() {
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(ui.surface)
-            addView(header(getString(R.string.settings)) { go(Page.ALBUMS) })
+            addView(header(getString(R.string.settings)) { go(settingsFrom) })
             addView(ScrollView(this@MainActivity).apply { addView(content) }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         }
     }
@@ -615,6 +647,7 @@ class MainActivity : Activity() {
     private var picked: List<String> = emptyList()
     private var pickedFrom = Page.PHOTOS
     private var keep = false
+    private var picker: Albums? = null
 
     private fun pickAlbum() {
         val some = selected()
@@ -648,7 +681,7 @@ class MainActivity : Activity() {
             setBackgroundColor(ui.surface)
             addView(head)
             addView(modes)
-            addView(Albums(this@MainActivity, ui, gallery.thumbs, listOf(ui.iconButton(R.drawable.add, R.string.new_album, ui.accent) { newAlbum() })) { put(it.path) }.apply { show(albumList) },
+            addView(Albums(this@MainActivity, ui, gallery.thumbs, listOf(ui.iconButton(R.drawable.add, R.string.new_album, ui.accent) { newAlbum() })) { put(it.path) }.apply { show(albumList); picker = this },
                 LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         }
     }
@@ -718,7 +751,8 @@ class MainActivity : Activity() {
             currentGrid()?.selection?.isNotEmpty() == true -> currentGrid()!!.deselect()
             page == Page.MISSING -> go(Page.SETTINGS)
             page == Page.PICK -> endPicking()
-            page == Page.ALBUM || page == Page.SETTINGS || page == Page.TRASH -> go(Page.ALBUMS)
+            page == Page.SETTINGS -> go(settingsFrom)
+            page == Page.ALBUM || page == Page.TRASH -> go(Page.ALBUMS)
             page != Page.PHOTOS -> go(Page.PHOTOS)
             else -> return false
         }
@@ -764,5 +798,8 @@ class MainActivity : Activity() {
         showNotice()
     }
 
-    private companion object { const val OLD_VERSION_DAYS = 14 }
+    private companion object {
+        const val OLD_VERSION_DAYS = 14
+        const val BAR = 60      // height of the tabs in dp
+    }
 }
