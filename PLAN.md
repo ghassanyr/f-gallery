@@ -49,11 +49,13 @@ Rules:
 
 | Finding | Consequence |
 |---|---|
-| 16,790 files, 71 GB. About 8,500 are real photos and videos (44 GB) | Small enough to keep the whole index in memory |
+| 16,790 files, 71 GB. 8,521 are real photos and videos (44 GB) | Small enough to keep the whole index in memory |
 | 7,883 files in `Pictures/.thumbnails`, left by another app | Hidden, like every folder starting with a dot |
 | Photos average about 1.3 MB | No medium-size previews, the original is opened directly |
 | About 1,760 videos, 35 GB, largest 2.2 GB | Videos are streamed, not downloaded first |
-| About 90% of the names contain a date | The rest need the date stored inside the file |
+| Dates: 3,144 come from inside the file, 4,741 from the name, 636 are guessed from the upload time | Guessed ones are marked, and may sit in the wrong month |
+| 28 `.mp4` files have no picture, mostly guitar recordings | Listed in the index with an error, not shown in the gallery |
+| About 1,160 files have no plain checksum | Recognised by path and size instead |
 | 461 groups of files with equal name and size in different folders | Shown once in Photos, and in each of their albums |
 | Three photo zips at the top level, 17 GB | Unpacked by the PC script, see phase 2 |
 | Documents, music and other files | Ignored by the app, never touched |
@@ -70,11 +72,14 @@ Facts about Hetzner that shape the design:
 
 ### Thumbnails and index
 
-- Thumbnails are WebP, about 360 pixels and 20 KB. All of them together are an estimated 170 MB, so they
+- Thumbnails are WebP, 360 pixels on the short side, 19 KB on average. All of them together are 151 MB, so they
   **stay on the phone permanently**. Scrolling never waits for the network.
-- The PC script writes them in packs of several hundred under `.fgallery/` in the bucket, with an index:
-  path, size, ETag, date and where it came from, dimensions, video length, average colour, position in the pack.
-- Thumbnails belong to the content (ETag and size), not the path, so moving a file does not invalidate them.
+- The PC script writes them in packs of about 8 MB (19 now) under `.fgallery/packs/` in the bucket, with an index
+  (`.fgallery/index.json.gz`, 0.5 MB): path, size, MD5, date and where it came from, dimensions, video length, average colour, position in the pack.
+- Thumbnails belong to the content (MD5, which is the ETag, and size), not the path, so moving a file does not
+  invalidate them. Files without a plain checksum are the exception.
+- Dates in the index are wall clock time without a time zone. Videos store UTC, which the script converts with
+  the time zone of the PC.
 - Only the PC script writes the index and packs; only the phone writes favourites. No file has two writers.
 - The phone makes its own thumbnails for files it has. For files added with rclone it downloads the
   original once over Wi-Fi, or the script is run again.
@@ -85,7 +90,7 @@ Facts about Hetzner that shape the design:
 | Level | Holds | Size |
 |---|---|---|
 | Memory | Decoded thumbnails around the visible part | About 1/8 of the app's memory |
-| Permanent | All thumbnails and the index | About 170 MB |
+| Permanent | All thumbnails and the index | About 150 MB |
 | Temporary | Originals opened from the bucket, oldest removed first | 2 GB, adjustable |
 
 In full screen, the next and previous photos are loaded ahead. The bucket is listed again when the app
@@ -123,8 +128,14 @@ opens (about 17 requests), in the background, while the last known state is alre
 
 ### 1. Index and thumbnails (PC)
 
-- Python script with Pillow. Needs ffmpeg for videos and `pillow-heif` for 11 HEIC files; neither is set up yet.
-- Writes only under `.fgallery/`. Can be stopped and resumed, and later runs handle only new files.
+Status on 1 January 2027: done. The first full run took 19 minutes.
+
+- `tools/index.py`, tests in `tools/test_index.py`. Needs rclone, ffmpeg and the packages in `tools/requirements.txt`,
+  installed in `tools/.venv`.
+- rclone does all the bucket access, so the script never sees the keys.
+- To pick up new files: `tools\.venv\Scripts\python tools\index.py`
+- Writes only under `.fgallery/`. Can be stopped and resumed, and later runs handle only new files. This relies on
+  `tools/cache`; without that folder it starts over.
 - **Done when:** every photo and video has a thumbnail or is listed as unreadable, and the number of guessed dates is known.
 
 ### 2. Photo zips (PC)
@@ -173,7 +184,7 @@ opens (about 17 requests), in the background, while the last known state is alre
   these names; check for it in phase 4.
 - ETags of large files change when they are copied, so a moved video may need its thumbnail made again.
 - Some dates will be wrong, mostly for files received through other apps.
-- The thumbnail total and the smoothness goals are estimates until phases 1 and 3 measure them.
+- The smoothness goals are untested until phase 3 measures them.
 
 ## Not included
 
