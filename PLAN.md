@@ -110,8 +110,10 @@ opens (about 17 requests), in the background, while the last known state is alre
 - Every delete, move and copy is first written to a journal on the phone, then carried out in steps that can
   be repeated. Losing the connection or the app half way loses nothing. Offline changes wait in the journal.
 - A move in the bucket is: copy, check that the size matches, and only then delete the old one.
-- Deleting moves the bucket copy to `.fgallery/trash/`, and the phone copy to Android's trash. The app empties
-  its own trash, because Hetzner does not document expiry for a single folder.
+- Deleting moves the file to `.fgallery/trash/<time>/<old path>`, on the phone and in the bucket alike. This is not
+  Android's own trash, because Zimly could upload from there. The app empties its trash itself after 30 days,
+  because Hetzner does not document expiry for a single folder. Nothing outside that folder can be erased.
+- The phone goes first, then the bucket. A file that is not as it was when the change was asked for is left alone.
 - If a photo is in several albums: deleting inside an album removes that copy only. Deleting in Photos removes
   all copies, and says so first.
 - An existing file is never overwritten. A name that is taken gets a number. A file changed on the phone sends
@@ -151,8 +153,7 @@ file is 0.2 MB and uses no libraries. On the real phone it read the real bucket:
 the same number that a count on the PC gives. Still open: smoothness and video on the real phone.
 
 - Build with `.\build-apk.cmd`, install with `adb install -r f-gallery.apk` or by opening the file on the phone.
-- Until phase 4 it asks only for permission to read photos and videos, not for all files.
-- Settings are a gear beside the album search. The trash icon joins it in phase 4.
+- Settings are a gear beside the album search, next to the trash icon.
 - `tools/testserver.py` runs the made-up library on a local S3 server, for the debug version of the app.
 - Animated GIF and WebP files show their first frame only.
 
@@ -164,8 +165,14 @@ the same number that a count on the PC gives. Still open: smoothness and video o
 
 ### 4. Changing things
 
+Status on 1 January 2027: built and tested on the emulator with the made-up library. Not yet used on real photos.
+The engine is interrupted before and after every single step in the tests, 176 times in all, without losing a file.
+
 - Journal, trash with restore, move and copy between albums, new albums, selecting many.
-- Tried on a test folder first, before it may touch real photos.
+- Tried on a test album first, before it may touch real photos.
+- New albums are made in `Pictures`. A tap on a month while selecting takes the whole month.
+- "All files access" is asked for at the first change to a file on the phone. Files only in the bucket need none.
+- Files on an SD card cannot be changed. They are left alone, with a message.
 - **Done when:** tests that interrupt each step at every point never lose a file, and a restore brings back both copies.
 
 ### 5. Editing
@@ -189,10 +196,9 @@ the same number that a count on the PC gives. Still open: smoothness and video o
 
 ## Risks
 
-- **The bucket holds the only copy of everything no longer on the phone.** Before phase 4, either turn on
-  versioning for the bucket or make a second copy of it.
-- While Zimly is still in use it could upload files from Android's trash (`.trashed-...`). The app ignores
-  these names; check for it in phase 4.
+- **The bucket holds the only copy of everything no longer on the phone.** Versioning is on since 1 January 2027, so a
+  file that is erased by mistake can still be brought back in the bucket. Old versions take up space, also after
+  a move or an emptied trash, until a rule removes them. There is no such rule yet.
 - ETags of large files change when they are copied, so a moved video may need its thumbnail made again.
 - Some dates will be wrong, mostly for files received through other apps.
 - The smoothness goals are untested until phase 3 measures them.

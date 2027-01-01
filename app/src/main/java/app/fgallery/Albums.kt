@@ -23,7 +23,7 @@ import app.fgallery.core.Album
 
 /** The folders, with a field to find one by name. */
 @SuppressLint("ViewConstructor")
-class Albums(private val activity: Activity, private val ui: Ui, private val thumbs: Thumbs, onSettings: () -> Unit, private val onOpen: (Album) -> Unit) : LinearLayout(activity) {
+class Albums(private val activity: Activity, private val ui: Ui, private val thumbs: Thumbs, buttons: List<View>, private val onOpen: (Album) -> Unit) : LinearLayout(activity) {
     private var all: List<Album> = emptyList()
     private var shown: List<Album> = emptyList()
     private var ambiguous: Set<String> = emptySet()
@@ -50,7 +50,7 @@ class Albums(private val activity: Activity, private val ui: Ui, private val thu
         addView(ui.row().apply {
             setPadding(ui.dp(14), ui.dp(8), ui.dp(4), ui.dp(8))
             addView(find, LayoutParams(0, WRAP_CONTENT, 1f))
-            addView(ui.iconButton(R.drawable.settings, R.string.settings, ui.muted) { onSettings() })
+            buttons.forEach(::addView)
         })
         addView(FrameLayout(activity).apply {
             addView(grid, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))

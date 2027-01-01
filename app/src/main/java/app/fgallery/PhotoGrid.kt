@@ -444,7 +444,11 @@ class PhotoGrid(context: Context, private val ui: Ui, private val thumbs: Thumbs
 
         override fun onSingleTapUp(e: MotionEvent): Boolean {
             val i = plan.indexAt(e.x, at + e.y)
-            if (stopped || i < 0) return true   // the tap only stopped the movement
+            if (stopped) return true   // the tap only stopped the movement
+            if (i < 0) {
+                if (selection.isNotEmpty()) toggleMonth(at + e.y)
+                return true
+            }
             if (selection.isEmpty()) onOpen?.invoke(i) else toggle(i)
             performClick()
             return true
@@ -464,6 +468,18 @@ class PhotoGrid(context: Context, private val ui: Ui, private val thumbs: Thumbs
     private fun toggle(i: Int) {
         val p = photos[i]
         if (selection.remove(p.key) == null) selection[p.key] = p
+        onSelection?.invoke()
+        invalidate()
+    }
+
+    /** A tap on a heading while selecting takes the whole month, or leaves it out. */
+    private fun toggleMonth(y: Float) {
+        if (plan.count == 0) return
+        val g = plan.groupAt(y)
+        if (y < plan.topOf(g) || y > plan.topOf(g) + heading) return
+        val month = photos.subList(plan.startOf(g), plan.startOf(g) + counts[g])
+        if (month.all { it.key in selection }) month.forEach { selection.remove(it.key) } else month.forEach { selection[it.key] = it }
+        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         onSelection?.invoke()
         invalidate()
     }

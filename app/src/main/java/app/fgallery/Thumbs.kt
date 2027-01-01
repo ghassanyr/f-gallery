@@ -5,6 +5,7 @@ import android.content.ContentUris
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.ThumbnailUtils
 import android.os.Process
 import android.os.SystemClock
 import android.provider.MediaStore
@@ -19,7 +20,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArraySet
 
 /** Decoded thumbnails. Views say which ones they need now, and are told when one arrives. */
-class Thumbs(private val app: Context, private val store: Store) {
+class Thumbs(private val app: Context, private val store: Store, private val phone: PhoneFiles) {
     class Pic(val bitmap: Bitmap, val at: Long)
     private class Want(val photo: Photo, val small: Boolean) { val id = id(photo, small) }
 
@@ -105,9 +106,11 @@ class Thumbs(private val app: Context, private val store: Store) {
             }
         }
         val local = photo.local ?: return null
-        val uri = ContentUris.withAppendedId(MediaStore.Files.getContentUri("external"), local.id)
         val side = if (small) 256 else 512
-        val soft = app.contentResolver.loadThumbnail(uri, Size(side, side), null)
+        val soft = if (local.id == PhoneFiles.IN_TRASH) {
+            val file = phone.file(local.path)
+            if (photo.video) ThumbnailUtils.createVideoThumbnail(file, Size(side, side), null) else ThumbnailUtils.createImageThumbnail(file, Size(side, side), null)
+        } else app.contentResolver.loadThumbnail(ContentUris.withAppendedId(MediaStore.Files.getContentUri("external"), local.id), Size(side, side), null)
         return soft.copy(Bitmap.Config.HARDWARE, false) ?: soft
     }
 

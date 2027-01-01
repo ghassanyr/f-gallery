@@ -22,8 +22,10 @@ import java.util.concurrent.ConcurrentHashMap
 class Originals(private val app: Context, private val store: Store) {
     private val locks = ConcurrentHashMap<String, Any>()
 
-    fun uri(photo: Photo): Uri? = photo.local?.let { ContentUris.withAppendedId(
-        if (photo.video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI, it.id) }
+    fun uri(photo: Photo): Uri? = photo.local?.let {
+        if (it.id == PhoneFiles.IN_TRASH) Uri.fromFile(PhoneFiles(app).file(it.path))
+        else ContentUris.withAppendedId(if (photo.video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI, it.id)
+    }
 
     private fun place(photo: Photo): File {
         val sum = MessageDigest.getInstance("SHA-1").digest(photo.key.toByteArray())

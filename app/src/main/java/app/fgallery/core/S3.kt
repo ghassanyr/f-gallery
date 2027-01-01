@@ -21,7 +21,7 @@ import javax.crypto.spec.SecretKeySpec
 import javax.xml.parsers.SAXParserFactory
 
 /** The few S3 requests that the gallery needs, signed with AWS Signature Version 4. */
-class S3(endpoint: String, private val bucket: String, private val access: String, private val secret: String) {
+class S3(endpoint: String, private val bucket: String, private val access: String, private val secret: String) : Bucket {
     class Failed(val status: Int, message: String) : IOException(message)
     class Found(val key: String, val size: Long, val etag: String, val modified: Instant)
     private class Page(val files: List<Found>, val folders: List<String>, val next: String?)
@@ -76,10 +76,21 @@ class S3(endpoint: String, private val bucket: String, private val access: Strin
         return all
     }
 
+    /** Everything below a folder. */
+    fun listDeep(folder: String): List<Found> = ArrayList<Found>().apply {
+        var next: String? = null
+        do {
+            val page = page(folder, next, deep = true)
+            addAll(page.files)
+            next = page.next
+        } while (next != null)
+    }
+
     fun find(folder: String, name: String) = list(folder).find { it.key == folder + name }
 
-    private fun page(folder: String, next: String?): Page {
-        val query = sortedMapOf("list-type" to "2", "delimiter" to "/", "max-keys" to "1000", "prefix" to folder)
+    private fun page(folder: String, next: String?, deep: Boolean = false): Page {
+        val query = sortedMapOf("list-type" to "2", "max-keys" to "1000", "prefix" to folder)
+        if (!deep) query["delimiter"] = "/"
         if (next != null) query["continuation-token"] = next
         return send("GET", "", query).run { inputStream.use { parse(it) } }
     }
@@ -151,16 +162,36 @@ class S3(endpoint: String, private val bucket: String, private val access: Strin
         send("PUT", key, body = data, type = type).inputStream.close()
     }
 
-    private fun send(method: String, key: String, query: Map<String, String> = emptyMap(), body: ByteArray? = null, type: String? = null): HttpURLConnection {
+    override fun head(key: String): Bucket.Head? = try {
+        send("HEAD", key).run { Bucket.Head(contentLengthLong, (getHeaderField("ETag") ?: "").trim('"')).also { inputStream.close() } }
+    } catch (e: Failed) {
+        if (e.status == 404) null else throw e
+    }
+
+    /** Copies inside the bucket, without a download. */
+    override fun copy(from: String, to: String) {
+        val answer = send("PUT", to, body = ByteArray(0), extra = mapOf("x-amz-copy-source" to path(from)), wait = 15 * 60_000)
+            .inputStream.use { it.readBytes().decodeToString() }
+        // A copy that fails half way is still answered with "200 OK".
+        if ("<Error>" in answer) throw IOException("The bucket could not copy the file")
+    }
+
+    override fun delete(key: String) {
+        send("DELETE", key).run { if (responseCode != 204) inputStream.close() }
+    }
+
+    private fun send(method: String, key: String, query: Map<String, String> = emptyMap(), body: ByteArray? = null, type: String? = null,
+                     extra: Map<String, String> = emptyMap(), wait: Int = 30_000): HttpURLConnection {
         val now = Instant.now()
         val hash = if (body == null) UNSIGNED else hex(sha256(body))
         val headers = sortedMapOf("host" to host, "x-amz-content-sha256" to hash, "x-amz-date" to STAMP.format(now))
+        headers.putAll(extra)
         val signature = sign(method, key, query, headers, hash, now)
         val url = base + path(key) + if (query.isEmpty()) "" else "?" + join(query)
         val c = URL(url).openConnection() as HttpURLConnection
         c.requestMethod = method
         c.connectTimeout = 15_000
-        c.readTimeout = 30_000
+        c.readTimeout = wait
         headers.forEach { (k, v) -> if (k != "host") c.setRequestProperty(k, v) }
         c.setRequestProperty("Authorization",
             "AWS4-HMAC-SHA256 Credential=$access/${scope(now)}, SignedHeaders=${headers.keys.joinToString(";")}, Signature=$signature")

@@ -57,7 +57,12 @@ private fun contentKey(etag: String, size: Long) = "$etag-$size"
 
 object Library {
     /** One entry for each picture, newest first. A file with the same path and size on both sides is the same file. */
-    fun merge(locals: List<Local>, remotes: List<Remote>): List<Photo> {
+    fun merge(locals: List<Local>, remotes: List<Remote>): List<Photo> = join(locals, remotes.filter { isShown(it.path) })
+
+    /** The same for deleted files. Their phone copies have no number in Android's library. */
+    fun trash(locals: List<Local>, remotes: List<Remote>): List<Photo> = join(locals, remotes.filter { trashTime(it.path) != null })
+
+    private fun join(locals: List<Local>, remotes: List<Remote>): List<Photo> {
         val there = HashMap<String, Remote>(remotes.size * 2)
         remotes.forEach { there[it.path] = it }
         val groups = LinkedHashMap<String, ArrayList<Copy>>((locals.size + remotes.size) * 2)
@@ -221,6 +226,15 @@ class Favourites(entries: Collection<Entry> = emptyList()) {
     fun set(p: Photo, on: Boolean) {
         entries.removeAll { matches(it, p) }
         if (on) p.copies.forEach { entries += Entry(it.path, it.size, it.remote?.etag ?: "") }
+        rebuild()
+    }
+
+    /** A file has moved. */
+    fun carry(from: String, to: String) {
+        val moved = entries.filter { it.path == from }
+        if (moved.isEmpty()) return
+        entries.removeAll(moved.toSet())
+        moved.forEach { entries += it.copy(path = to) }
         rebuild()
     }
 

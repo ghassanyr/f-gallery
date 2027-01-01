@@ -17,15 +17,21 @@ import android.provider.MediaStore
 import android.util.Log
 import app.fgallery.core.About
 import app.fgallery.core.Dates
+import app.fgallery.core.Engine
 import app.fgallery.core.Favourites
+import app.fgallery.core.Journal
 import app.fgallery.core.Library
 import app.fgallery.core.Local
+import app.fgallery.core.Op
 import app.fgallery.core.Photo
+import app.fgallery.core.Planner
 import app.fgallery.core.Remote
 import app.fgallery.core.S3
+import app.fgallery.core.TRASH
 import app.fgallery.core.Thumb
 import app.fgallery.core.isShown
 import app.fgallery.core.isVideo
+import app.fgallery.core.trashedFrom
 import app.fgallery.core.wall
 import java.io.File
 import java.io.IOException
@@ -37,13 +43,15 @@ import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import java.util.zip.GZIPInputStream
 
-/** The merged library and the work that keeps it up to date. Nothing here changes or deletes a photo. */
+/** The merged library and the work that keeps it up to date. Files are changed only through [change]. */
 class Gallery private constructor(private val app: Context) {
     enum class Step { NEVER, LISTING, INDEX, PACKS, MAKING, OK, FAILED, WIFI }
     class Status(val step: Step, val done: Int = 0, val total: Int = 0, val problem: String = "")
 
     val store = Store.get(app)
-    val thumbs = Thumbs(app, store)
+    val files = PhoneFiles(app)
+    val thumbs = Thumbs(app, store, files)
+    private val journal = Journal(File(store.files, "journal"))
     private val main = Handler(Looper.getMainLooper())
     private val disk = Executors.newSingleThreadExecutor()
     private val network = Executors.newSingleThreadExecutor()
@@ -54,6 +62,13 @@ class Gallery private constructor(private val app: Context) {
         private set
     var missing = Library.Missing(emptyList(), emptyList(), emptyList())
         private set
+    /** Deleted ones that can still be brought back. */
+    var trashed: List<Photo> = emptyList()
+        private set
+    var waiting = 0
+        private set
+    /** This many files were not as expected and were left alone. */
+    var onProblem: ((Int) -> Unit)? = null
     var status = Status(if (store.synced == 0L) Step.NEVER else Step.OK)
         private set
     var onChange: (() -> Unit)? = null
@@ -73,6 +88,7 @@ class Gallery private constructor(private val app: Context) {
         connectivity.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
             override fun onCapabilitiesChanged(n: Network, c: NetworkCapabilities) {
                 if (isFree(c)) main.post { if (status.step == Step.WIFI) sync() }
+                if (c.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) && journal.pending().isNotEmpty()) push()
             }
         })
     }
@@ -80,7 +96,7 @@ class Gallery private constructor(private val app: Context) {
     private val reload = Runnable { refresh() }
 
     fun mayRead() = (if (Build.VERSION.SDK_INT >= 33) listOf("android.permission.READ_MEDIA_IMAGES", "android.permission.READ_MEDIA_VISUAL_USER_SELECTED")
-    else listOf("android.permission.READ_EXTERNAL_STORAGE")).any { app.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
+    else listOf("android.permission.READ_EXTERNAL_STORAGE")).any { app.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED } || files.allowed()
 
     /** Wi-Fi counts even when Android calls it metered, as it does for every connection through a VPN. */
     private fun isFree(c: NetworkCapabilities) = c.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) ||
@@ -100,15 +116,24 @@ class Gallery private constructor(private val app: Context) {
     }
 
     /** Reads the phone again and merges it with the last known bucket. */
-    fun refresh() = disk.execute {
+    fun refresh() = disk.execute { rebuild() }
+
+    private fun known() = remotes ?: store.loadBucket().also { remotes = it }
+
+    private fun rebuild() {
         val begun = System.nanoTime()
-        val known = remotes ?: store.loadBucket().also { remotes = it }
+        finishOnPhone()
+        val known = known()
         val merged = Library.merge(if (mayRead()) readPhone() else emptyList(), known)
+        val deleted = Library.trash(files.trash(), known)
+        val open = journal.pending().size
         val gaps = Library.missing(merged, known)
         Log.i("fgallery", "merged ${merged.size} in ${(System.nanoTime() - begun) / 1_000_000} ms")
         main.post {
             photos = merged
             missing = gaps
+            trashed = deleted
+            waiting = open
             thumbs.retry()
             onChange?.invoke()
         }
@@ -126,6 +151,8 @@ class Gallery private constructor(private val app: Context) {
             while (q.moveToNext()) {
                 val path = (q.getString(1) ?: "") + (q.getString(2) ?: continue)
                 if (!isShown(path) || q.getLong(3) == 0L) continue
+                // Android's library may not know yet that this file has gone.
+                if (path in movedAway && !files.file(path).exists()) continue
                 val turned = q.getInt(9) % 180 != 0
                 val w = q.getInt(6)
                 val h = q.getInt(7)
@@ -134,6 +161,99 @@ class Gallery private constructor(private val app: Context) {
             }
         }
         return found
+    }
+
+    // ------------------------------------------------------------ changes
+
+    private val movedAway = HashSet<String>()   // on the disk thread
+
+    /** After a crash or a restart: the phone's part of changes that had begun. */
+    private fun finishOnPhone() {
+        if (!files.allowed()) return
+        journal.pending().filter { !it.localDone }.forEach { onPhone(it) }
+    }
+
+    /** False if the file was left alone. */
+    private fun onPhone(op: Op): Boolean = try {
+        Engine(journal).local(op, files) == null
+    } catch (e: IOException) {
+        Log.w("fgallery", "not changed on the phone", e)
+        journal.drop(op.id)
+        false
+    }
+
+    /** Plans changes, carries them out on the phone at once, and in the bucket as soon as there is a connection. */
+    fun change(plan: Planner.() -> List<Op>, done: (List<Op>) -> Unit = {}) = disk.execute {
+        val known = known()
+        val locals = (readPhone() + files.trash()).associate { it.path to it.size }
+        val connected = store.s3() != null
+        // Android lists files on an SD card too, and for a while those that another app has just removed.
+        val (here, elsewhere) = Planner(locals, known, System.currentTimeMillis()).plan()
+            .filter { it.localSize != null || it.remoteSize != null }.partition { it.localSize == null || files.size(it.from) != null }
+        val ops = journal.add(here.map { it.copy(remoteDone = !connected) }.filter { !it.finished })
+        val good = ops.filter { it.localDone || onPhone(it) }
+        for (op in good) if (!op.keep) { movedAway += op.from; op.to?.let { movedAway -= it } }
+        // Also those that are finished already, because the phone was all there was to change.
+        remotes = Engine.after(known, good).also(store::saveBucket)
+        files.announce(good.flatMap { listOfNotNull(it.from, it.to) } + elsewhere.map { it.from }) { refresh() }
+        rebuild()
+        main.post {
+            val moved = good.filter { !it.keep && it.to != null && !it.to.startsWith(TRASH) }
+            if (moved.isNotEmpty()) {
+                moved.forEach { store.favourites.carry(if (it.from.startsWith(TRASH)) trashedFrom(it.from) else it.from, it.to!!) }
+                store.saveFavourites()
+                onChange?.invoke()
+            }
+            val left = ops.size - good.size + elsewhere.size
+            if (left > 0) onProblem?.invoke(left)
+            done(good)
+        }
+        push()
+    }
+
+    private val pushing = java.util.concurrent.atomic.AtomicBoolean()
+
+    /** Sends waiting changes. They are a few small requests each, so any connection will do. */
+    private fun push() {
+        if (!pushing.compareAndSet(false, true)) return
+        network.execute {
+            pushing.set(false)
+            val s3 = store.s3() ?: return@execute
+            runCatching { inBucket(s3) }.onFailure { Log.w("fgallery", "changes wait", it) }
+            countWaiting()
+        }
+    }
+
+    private fun countWaiting() {
+        val open = journal.pending().size
+        main.post { waiting = open; onStatus?.invoke() }
+    }
+
+    /** The bucket's part of all waiting changes. On the network thread. */
+    private fun inBucket(s3: S3) {
+        val pool = Executors.newFixedThreadPool(6)
+        try {
+            var problems = 0
+            for (batch in Engine.batches(journal.pending().filter { it.localDone })) {
+                val jobs = batch.map { op -> pool.submit(Callable { Engine(journal).remote(op, s3) }) }
+                var failure: Throwable? = null
+                for (job in jobs) try { if (job.get() != null) problems++ } catch (e: java.util.concurrent.ExecutionException) { failure = e.cause ?: e }
+                failure?.let { throw it }
+            }
+            if (problems > 0) main.post {
+                onProblem?.invoke(problems)
+                sync()  // the list shows a change that did not happen
+            }
+        } finally {
+            pool.shutdown()
+        }
+    }
+
+    /** Another bucket was set up. Changes that wait are not meant for it. */
+    fun reconnected() = disk.execute {
+        journal.pending().forEach { journal.drop(it.id) }
+        remotes = null
+        rebuild()
     }
 
     // ------------------------------------------------------------ bucket
@@ -183,7 +303,9 @@ class Gallery private constructor(private val app: Context) {
     }
 
     private fun work(s3: S3) {
-        val listed = s3.listAll().filter { isShown(it.key) && it.size > 0 }
+        inBucket(s3)
+        countWaiting()
+        val listed = s3.listAll().filter { isShown(it.key) && it.size > 0 } + s3.listDeep(TRASH)
         tell(Status(Step.INDEX))
         readIndex(s3)
         val before = disk.submit(Callable { remotes ?: store.loadBucket() }).get()
@@ -192,19 +314,20 @@ class Gallery private constructor(private val app: Context) {
             GZIPInputStream(store.index.inputStream()).bufferedReader().useLines { Library.Index.read(it) }
         } else null
         var joined = listed.map { f ->
-            Remote(f.key, f.size, f.etag, wall(f.modified), new?.find(f.key, f.size, f.etag) ?: old.find(f.key, f.size, f.etag))
+            Remote(f.key, f.size, f.etag, wall(f.modified), new?.find(if (f.key.startsWith(TRASH)) trashedFrom(f.key) else f.key, f.size, f.etag) ?: old.find(f.key, f.size, f.etag))
         }
         publish(joined)
         syncFavourites(s3)
         fetchPacks(s3, joined)
         joined = makeMissing(s3, joined)
         publish(joined)
+        change({ erase(expired()) })
     }
 
     private fun publish(list: List<Remote>) {
         disk.execute {
-            remotes = list
-            store.saveBucket(list)
+            // Changes that were made while the list was being read.
+            remotes = Engine.after(list, journal.pending()).also(store::saveBucket)
         }
         refresh()
     }
@@ -249,7 +372,7 @@ class Gallery private constructor(private val app: Context) {
     /** Files that were added since tools/index.py ran last, and that are not on the phone. */
     private fun makeMissing(s3: S3, list: List<Remote>): List<Remote> {
         val here = disk.submit(Callable { if (mayRead()) readPhone().map { it.path to it.size }.toSet() else emptySet() }).get()
-        val todo = list.filter { it.about == null && (it.path to it.size) !in here }
+        val todo = list.filter { it.about == null && isShown(it.path) && (it.path to it.size) !in here }
         if (todo.isEmpty()) return list
         val made = HashMap<String, About>()
         todo.forEachIndexed { i, r ->

@@ -28,6 +28,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.OverScroller
 import app.fgallery.core.Photo
+import app.fgallery.core.trashedFrom
 import app.fgallery.core.wallDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -45,6 +46,9 @@ class Viewer(private val activity: Activity, private val ui: Ui, private val gal
     var onHole: (Photo?) -> Unit = {}
     var onClosed: () -> Unit = {}
     var onShare: (Photo) -> Unit = {}
+    var onDelete: (Photo) -> Unit = {}
+    var onRestore: (Photo) -> Unit = {}
+    private var deleted = false     // shows the trash
 
     private class Page(val photo: Photo) {
         @Volatile var gone = false
@@ -79,6 +83,8 @@ class Viewer(private val activity: Activity, private val ui: Ui, private val gal
     private val title = ui.text("", 16f, Color.WHITE, bold = true)
     private val detail = ui.text("", 13f, Color.argb(200, 255, 255, 255))
     private val heart = ui.iconButton(R.drawable.heart, R.string.favourite, Color.WHITE) { toggleHeart() }
+    private val share = ui.iconButton(R.drawable.share, R.string.share, Color.WHITE) { current?.let(onShare) }
+    private val restore = ui.iconButton(R.drawable.restore, R.string.restore, Color.WHITE) { current?.let(onRestore) }
     private val top = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
         background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(Color.argb(150, 0, 0, 0), 0))
@@ -91,8 +97,8 @@ class Viewer(private val activity: Activity, private val ui: Ui, private val gal
         addView(player.controls, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         addView(ui.row().apply {
             gravity = Gravity.CENTER
-            addView(heart, LinearLayout.LayoutParams(ui.dp(72), ui.dp(56)))
-            addView(ui.iconButton(R.drawable.share, R.string.share, Color.WHITE) { current?.let(onShare) }, LinearLayout.LayoutParams(ui.dp(72), ui.dp(56)))
+            listOf(heart, restore, share, ui.iconButton(R.drawable.delete, R.string.delete, Color.WHITE) { current?.let(onDelete) })
+                .forEach { addView(it, LinearLayout.LayoutParams(ui.dp(72), ui.dp(56))) }
         })
     }
     private var chrome = true
@@ -114,8 +120,12 @@ class Viewer(private val activity: Activity, private val ui: Ui, private val gal
 
     // ------------------------------------------------------------ opening and closing
 
-    fun show(list: List<Photo>, at: Int, from: RectF?) {
+    fun show(list: List<Photo>, at: Int, from: RectF?, trash: Boolean = false) {
         photos = list
+        deleted = trash
+        heart.visibility = if (trash) GONE else VISIBLE
+        share.visibility = heart.visibility
+        restore.visibility = if (trash) VISIBLE else GONE
         index = at
         closing = false
         reset()
@@ -195,7 +205,22 @@ class Viewer(private val activity: Activity, private val ui: Ui, private val gal
         if (!open || closing) return
         val key = current?.key ?: return
         val i = list.indexOfFirst { it.key == key }
-        if (i < 0) return close()
+        if (i < 0) {
+            // It was deleted or moved: the next one takes its place.
+            if (list.isEmpty()) return close()
+            player.stop()
+            reset()
+            pages.values.forEach { it.gone = true }
+            pages.clear()
+            photos = list
+            index = min(index, list.size - 1)
+            onHole(current)
+            load()
+            describe()
+            arrived()
+            stage.invalidate()
+            return
+        }
         photos = list
         if (i != index) {
             // The neighbours may be others now; the open one keeps its picture.
@@ -271,7 +296,7 @@ class Viewer(private val activity: Activity, private val ui: Ui, private val gal
             else -> null
         }
         detail.text = pages[index]?.problem?.let { activity.getString(R.string.open_failed, it) } ?: listOfNotNull(
-            p.copies.map { it.album.substringAfterLast('/') }.distinct().joinToString(", "), ui.size(p.first.size),
+            p.copies.map { c -> (if (deleted) trashedFrom(c.path).substringBeforeLast('/', "") else c.album).substringAfterLast('/') }.distinct().joinToString(", "), ui.size(p.first.size),
             place?.let(activity::getString), if (p.guessed) activity.getString(R.string.guessed_date) else null,
         ).filter { it != "" }.joinToString(" · ")
         val on = p in gallery.store.favourites

@@ -80,6 +80,14 @@ class Ui(private val activity: Activity) {
         tappable(action)
     }
 
+    /** A button that is only its text. */
+    fun flat(label: String, color: Int = accent, action: () -> Unit) = text(label, 15f, color, bold = true).apply {
+        gravity = Gravity.CENTER
+        minHeight = dp(44)
+        setPadding(dp(12), 0, dp(12), 0)
+        tappable(action)
+    }
+
     fun iconButton(resource: Int, description: Int, tint: Int = ink, action: () -> Unit) = ImageView(activity).apply {
         setImageDrawable(icon(resource, tint))
         scaleType = ImageView.ScaleType.CENTER
