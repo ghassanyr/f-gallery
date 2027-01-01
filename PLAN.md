@@ -142,8 +142,11 @@ Status on 1 January 2027: done. The first full run took 19 minutes.
 
 ### 2. Photo zips (PC)
 
+Status on 1 January 2027: done. Of 586 files in the zips, 290 were in the bucket already. The other 296 (9.1 GB) were
+uploaded, checked by checksum, and all have a thumbnail. The dates of 14 of them are guessed.
+
 - Compare the contents of the three zips with the bucket, first as a report only.
-- After approval, upload the missing photos into their own folder. The zips are left alone.
+- After approval, upload the missing photos into `Pictures`. The zips are left alone.
 - **Done when:** every photo in the zips is in the bucket, checked by checksum.
 
 ### 3. Viewer
