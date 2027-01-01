@@ -29,7 +29,7 @@
     <string name="bucket">Bucket name</string>
     <string name="access_key">Access key</string>
     <string name="secret_key">Secret key</string>
-    <string name="secret_kept">Secret key (saved, leave empty to keep)</string>
+    <string name="secret_kept">Saved, leave empty to keep</string>
     <string name="save_connect">Save and connect</string>
     <string name="fill_all">Fill in every field first.</string>
     <string name="cache_title">Opened originals</string>

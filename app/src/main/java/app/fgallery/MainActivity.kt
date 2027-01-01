@@ -439,11 +439,11 @@ class MainActivity : Activity() {
     }
 
     private fun settingsPage(): View {
-        val address = ui.input(getString(R.string.endpoint), store.endpoint)
-        val bucket = ui.input(getString(R.string.bucket), store.bucket)
-        val access = ui.input(getString(R.string.access_key), store.access)
+        val address = ui.input("", store.endpoint)
+        val bucket = ui.input("", store.bucket)
+        val access = ui.input("", store.access)
         val saved = store.access != "" && store.secret != ""
-        val secret = ui.input(getString(if (saved) R.string.secret_kept else R.string.secret_key), secret = true)
+        val secret = ui.input(if (saved) getString(R.string.secret_kept) else "", secret = true)
         val status = ui.text(describe(gallery.status), 14f, ui.muted).also { statusText = it }
         val sizes = ui.row()
         fun drawSizes() {
@@ -457,7 +457,8 @@ class MainActivity : Activity() {
         drawSizes()
         val kept = ui.text("", 14f, ui.muted)
         worker.execute { val size = ui.size(originals.size()); main.post { kept.text = getString(R.string.cache_hint, size) } }
-        val content = ui.column().apply {
+        fun title(name: Int) = ui.text(getString(name), 16f, ui.ink, bold = true)
+        val backup = ui.card().apply {
             addView(Switch(this@MainActivity).apply {
                 text = getString(R.string.backup_title)
                 setTextColor(ui.ink)
@@ -467,16 +468,23 @@ class MainActivity : Activity() {
                 setOnCheckedChangeListener { _, on -> if (on != store.backup && !turnBackup(on)) isChecked = store.backup }
             }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             addView(ui.text("", 14f, ui.muted).also { backupText = it }, ui.spaced(4))
-            addView(ui.button(getString(R.string.missing_show)) { go(Page.MISSING) }.also { missingButton = it }, ui.spaced(10))
-            addView(ui.text(getString(R.string.sync_title), 16f, ui.ink, bold = true), ui.spaced(28))
+            addView(ui.button(getString(R.string.missing_show)) { go(Page.MISSING) }.also { missingButton = it }, ui.spaced(12))
+        }
+        val library = ui.card().apply {
+            addView(title(R.string.sync_title))
             addView(status, ui.spaced(4))
-            addView(ui.button(getString(R.string.sync_now)) { gallery.sync() }, ui.spaced(10))
-            addView(ui.text(getString(R.string.cache_title), 16f, ui.ink, bold = true), ui.spaced(28))
+            addView(ui.button(getString(R.string.sync_now)) { gallery.sync() }, ui.spaced(12))
+        }
+        val opened = ui.card().apply {
+            addView(title(R.string.cache_title))
             addView(kept, ui.spaced(4))
-            addView(sizes, ui.spaced(10))
-            addView(ui.text(getString(R.string.bucket_title), 16f, ui.ink, bold = true), ui.spaced(28))
+            addView(sizes, ui.spaced(12))
+        }
+        val connection = ui.card().apply {
+            addView(title(R.string.bucket_title))
             addView(ui.text(getString(R.string.bucket_hint), 14f, ui.muted), ui.spaced(4))
-            listOf(address, bucket, access, secret).forEach { addView(it, ui.spaced(10)) }
+            for ((name, input) in listOf(R.string.endpoint to address, R.string.bucket to bucket, R.string.access_key to access, R.string.secret_key to secret))
+                addView(ui.field(getString(name), input), ui.spaced(14))
             fun read(e: android.widget.EditText) = e.text.toString().trim()
             fun complete() = (listOf(address, bucket, access).none { read(it) == "" } && (read(secret) != "" || saved)).also { if (!it) ui.toast(getString(R.string.fill_all)) }
             val result = ui.text("", 14f, ui.ink).apply { visibility = View.GONE }
@@ -489,9 +497,9 @@ class MainActivity : Activity() {
                     result.text = it
                     result.post { result.requestRectangleOnScreen(android.graphics.Rect(0, 0, result.width, result.height + ui.dp(16))) }
                 }
-            }, ui.spaced(14))
+            }, ui.spaced(18))
             addView(result, ui.spaced(8))
-            addView(ui.button(getString(R.string.save_connect)) {
+            addView(ui.button(getString(R.string.save_connect), primary = true) {
                 if (!complete()) return@button
                 val other = read(address) != store.endpoint || read(bucket) != store.bucket
                 store.connect(read(address), read(bucket), read(access), read(secret).ifEmpty { null })
@@ -500,7 +508,10 @@ class MainActivity : Activity() {
                 gallery.sync()
                 go(Page.PHOTOS)
             }, ui.spaced(8))
-            addView(oldVersions())
+        }
+        val content = ui.column().apply {
+            setPadding(ui.dp(14), ui.dp(4), ui.dp(14), ui.dp(24))
+            listOf(backup, library, opened, connection, oldVersions()).forEachIndexed { i, card -> addView(card, ui.spaced(if (i == 0) 0 else 12)) }
         }
         showStatus()
         return LinearLayout(this).apply {
@@ -512,8 +523,8 @@ class MainActivity : Activity() {
     }
 
     /** Says how long the bucket keeps deleted files, and offers a limit if there is none. Empty until the bucket has answered. */
-    private fun oldVersions(): View = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
+    private fun oldVersions(): View = ui.card().apply {
+        visibility = View.GONE
         fun draw(result: Result<String?>, asked: Boolean) {
             removeAllViews()
             val rules = result.getOrElse {
@@ -521,7 +532,8 @@ class MainActivity : Activity() {
                 null
             }
             val days = S3.oldVersionDays(rules)
-            addView(ui.text(getString(R.string.versions_title), 16f, ui.ink, bold = true), ui.spaced(28))
+            visibility = View.VISIBLE
+            addView(ui.text(getString(R.string.versions_title), 16f, ui.ink, bold = true))
             addView(ui.text(when {
                 result.isFailure -> getString(R.string.versions_failed, gallery.explain(result.exceptionOrNull()!!))
                 days != null -> getString(R.string.versions_days, days)
@@ -530,7 +542,7 @@ class MainActivity : Activity() {
             }, 14f, ui.muted), ui.spaced(4))
             if (days == null && rules == null) addView(ui.button(getString(R.string.versions_erase, OLD_VERSION_DAYS)) {
                 gallery.oldVersions(OLD_VERSION_DAYS) { draw(it, true) }
-            }, ui.spaced(10))
+            }, ui.spaced(12))
         }
         gallery.oldVersions { draw(it, false) }
     }
