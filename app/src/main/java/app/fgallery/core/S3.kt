@@ -1,0 +1,223 @@
+package app.fgallery.core
+
+import org.xml.sax.Attributes
+import org.xml.sax.helpers.DefaultHandler
+import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutorCompletionService
+import java.util.concurrent.Executors
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
+import javax.xml.parsers.SAXParserFactory
+
+/** The few S3 requests that the gallery needs, signed with AWS Signature Version 4. */
+class S3(endpoint: String, private val bucket: String, private val access: String, private val secret: String) {
+    class Failed(val status: Int, message: String) : IOException(message)
+    class Found(val key: String, val size: Long, val etag: String, val modified: Instant)
+    private class Page(val files: List<Found>, val folders: List<String>, val next: String?)
+
+    private val base = endpoint.trim().trimEnd('/').let { if ("://" in it) it else "https://$it" }
+    private val host = base.substringAfter("://")
+    private val region = if (host.endsWith(".your-objectstorage.com")) host.substringBefore('.') else "us-east-1"
+
+    /** Everything in the bucket, except folders whose name starts with a dot. Fails as a whole rather than be incomplete. */
+    fun listAll(): List<Found> {
+        val pool = Executors.newFixedThreadPool(8)
+        try {
+            val jobs = ExecutorCompletionService<Page>(pool)
+            var open = 0
+            fun ask(folder: String, next: String?) {
+                open++
+                jobs.submit(Callable { page(folder, next).let { p -> Page(p.files, p.folders, p.next?.let { "$folder\n$it" }) } })
+            }
+            ask("", null)
+            val all = ArrayList<Found>()
+            while (open > 0) {
+                val page = try {
+                    jobs.take().get()
+                } catch (e: java.util.concurrent.ExecutionException) {
+                    throw e.cause ?: e
+                }
+                open--
+                all += page.files
+                page.folders.filterNot { it.trimEnd('/').substringAfterLast('/').startsWith(".") }.forEach { ask(it, null) }
+                page.next?.let { ask(it.substringBefore('\n'), it.substringAfter('\n')) }
+            }
+            return all
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    /** The files directly in one folder. */
+    fun list(folder: String): List<Found> {
+        val all = ArrayList<Found>()
+        var next: String? = null
+        do {
+            val page = page(folder, next)
+            all += page.files
+            next = page.next
+        } while (next != null)
+        return all
+    }
+
+    fun find(folder: String, name: String) = list(folder).find { it.key == folder + name }
+
+    private fun page(folder: String, next: String?): Page {
+        val query = sortedMapOf("list-type" to "2", "delimiter" to "/", "max-keys" to "1000", "prefix" to folder)
+        if (next != null) query["continuation-token"] = next
+        return send("GET", "", query).run { inputStream.use { parse(it) } }
+    }
+
+    private fun parse(stream: InputStream): Page {
+        val files = ArrayList<Found>()
+        val folders = ArrayList<String>()
+        var next: String? = null
+        SAXParserFactory.newInstance().newSAXParser().parse(stream, object : DefaultHandler() {
+            val text = StringBuilder()
+            var inFolder = false
+            var key = ""
+            var size = 0L
+            var etag = ""
+            var modified = Instant.EPOCH
+            override fun startElement(uri: String?, local: String?, name: String, a: Attributes?) {
+                text.setLength(0)
+                if (name == "CommonPrefixes") inFolder = true
+            }
+            override fun characters(c: CharArray, start: Int, length: Int) { text.append(c, start, length) }
+            override fun endElement(uri: String?, local: String?, name: String) {
+                when (name) {
+                    "Key" -> key = text.toString()
+                    "Size" -> size = text.toString().trim().toLong()
+                    "ETag" -> etag = text.toString().trim().trim('"')
+                    "LastModified" -> modified = Instant.parse(text.toString().trim())
+                    "Contents" -> if (!key.endsWith("/")) files += Found(key, size, etag, modified)
+                    "Prefix" -> if (inFolder) folders += text.toString()
+                    "CommonPrefixes" -> inFolder = false
+                    "NextContinuationToken" -> next = text.toString()
+                }
+            }
+        })
+        return Page(files, folders, next)
+    }
+
+    /** Null when the file does not exist. */
+    fun read(key: String): ByteArray? = try {
+        send("GET", key).inputStream.use { it.readBytes() }
+    } catch (e: Failed) {
+        if (e.status == 404) null else throw e
+    }
+
+    /** Downloads beside [target] and moves it there only when it is complete. */
+    fun download(key: String, size: Long, target: File, progress: (Long) -> Unit = {}) {
+        val part = File.createTempFile("part", null, target.parentFile)
+        try {
+            var done = 0L
+            send("GET", key).inputStream.use { from ->
+                part.outputStream().use { to ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = from.read(buffer)
+                        if (n < 0) break
+                        to.write(buffer, 0, n)
+                        done += n
+                        progress(done)
+                    }
+                }
+            }
+            if (done != size) throw IOException("Got $done of $size bytes")
+            Files.move(part.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            part.delete()
+        }
+    }
+
+    fun write(key: String, data: ByteArray, type: String) {
+        send("PUT", key, body = data, type = type).inputStream.close()
+    }
+
+    private fun send(method: String, key: String, query: Map<String, String> = emptyMap(), body: ByteArray? = null, type: String? = null): HttpURLConnection {
+        val now = Instant.now()
+        val hash = if (body == null) UNSIGNED else hex(sha256(body))
+        val headers = sortedMapOf("host" to host, "x-amz-content-sha256" to hash, "x-amz-date" to STAMP.format(now))
+        val signature = sign(method, key, query, headers, hash, now)
+        val url = base + path(key) + if (query.isEmpty()) "" else "?" + join(query)
+        val c = URL(url).openConnection() as HttpURLConnection
+        c.requestMethod = method
+        c.connectTimeout = 15_000
+        c.readTimeout = 30_000
+        headers.forEach { (k, v) -> if (k != "host") c.setRequestProperty(k, v) }
+        c.setRequestProperty("Authorization",
+            "AWS4-HMAC-SHA256 Credential=$access/${scope(now)}, SignedHeaders=${headers.keys.joinToString(";")}, Signature=$signature")
+        // Otherwise Android asks for gzip and hides the real length.
+        c.setRequestProperty("Accept-Encoding", "identity")
+        if (body != null) {
+            c.doOutput = true
+            if (type != null) c.setRequestProperty("Content-Type", type)
+            c.setFixedLengthStreamingMode(body.size)
+            c.outputStream.use { it.write(body) }
+        }
+        val status = c.responseCode
+        if (status !in 200..299) {
+            val answer = c.errorStream?.use { it.readBytes().decodeToString() } ?: ""
+            val code = Regex("<Code>(.*?)</Code>").find(answer)?.groupValues?.get(1)
+            throw Failed(status, listOfNotNull("HTTP $status", code).joinToString(" "))
+        }
+        return c
+    }
+
+    /** An address that works without the keys for some hours, for the video player. */
+    fun link(key: String, now: Instant = Instant.now(), seconds: Int = 6 * 3600): String {
+        val query = sortedMapOf(
+            "X-Amz-Algorithm" to "AWS4-HMAC-SHA256",
+            "X-Amz-Credential" to "$access/${scope(now)}",
+            "X-Amz-Date" to STAMP.format(now),
+            "X-Amz-Expires" to "$seconds",
+            "X-Amz-SignedHeaders" to "host",
+        )
+        val signature = sign("GET", key, query, sortedMapOf("host" to host), UNSIGNED, now)
+        return base + path(key) + "?" + join(query) + "&X-Amz-Signature=" + signature
+    }
+
+    private fun sign(method: String, key: String, query: Map<String, String>, headers: Map<String, String>, hash: String, now: Instant): String {
+        val request = listOf(method, path(key), join(query), headers.entries.joinToString("") { "${it.key}:${it.value}\n" },
+            headers.keys.joinToString(";"), hash).joinToString("\n")
+        val text = "AWS4-HMAC-SHA256\n${STAMP.format(now)}\n${scope(now)}\n${hex(sha256(request.toByteArray()))}"
+        val signing = listOf(DAY.format(now), region, "s3", "aws4_request").fold("AWS4$secret".toByteArray()) { k, part -> hmac(k, part) }
+        return hex(hmac(signing, text))
+    }
+
+    private fun scope(now: Instant) = "${DAY.format(now)}/$region/s3/aws4_request"
+    private fun path(key: String) = "/" + encode(bucket) + if (key.isEmpty()) "" else "/" + key.split("/").joinToString("/", transform = ::encode)
+    private fun join(query: Map<String, String>) = query.toSortedMap().entries.joinToString("&") { "${encode(it.key)}=${encode(it.value)}" }
+
+    companion object {
+        private const val UNSIGNED = "UNSIGNED-PAYLOAD"
+        private val STAMP = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC)
+        private val DAY = DateTimeFormatter.ofPattern("yyyyMMdd").withZone(ZoneOffset.UTC)
+        private const val DIGITS = "0123456789abcdef"
+
+        fun encode(text: String) = buildString {
+            for (b in text.toByteArray()) {
+                val c = b.toInt().toChar()
+                if (c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c in "-_.~") append(c)
+                else append('%').append(DIGITS[b.toInt() shr 4 and 15].uppercaseChar()).append(DIGITS[b.toInt() and 15].uppercaseChar())
+            }
+        }
+
+        fun hex(data: ByteArray) = buildString { for (b in data) append(DIGITS[b.toInt() shr 4 and 15]).append(DIGITS[b.toInt() and 15]) }
+        private fun sha256(data: ByteArray) = MessageDigest.getInstance("SHA-256").digest(data)
+        private fun hmac(key: ByteArray, text: String) =
+            Mac.getInstance("HmacSHA256").run { init(SecretKeySpec(key, "HmacSHA256")); doFinal(text.toByteArray()) }
+    }
+}

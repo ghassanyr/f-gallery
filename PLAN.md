@@ -146,6 +146,15 @@ Status on 1 January 2027: done. The first full run took 19 minutes.
 
 ### 3. Viewer
 
+Status on 1 January 2027: built and tested on an Android 16 emulator with a made-up library of 8,000 photos. The app
+file is 0.2 MB and uses no libraries. Still open: the real phone and the real bucket.
+
+- Build with `.\build-apk.cmd`, install with `adb install -r f-gallery.apk` or by opening the file on the phone.
+- Until phase 4 it asks only for permission to read photos and videos, not for all files.
+- Settings are a gear beside the album search. The trash icon joins it in phase 4.
+- `tools/testserver.py` runs the made-up library on a local S3 server, for the debug version of the app.
+- Animated GIF and WebP files show their first frame only.
+
 - S3 reader, merged index, the three tabs, grid, date jump, full screen with zoom, video, caches, sharing.
 - Changes nothing on the phone or in the bucket, except the favourites file.
 - Video uses Android's own player. If it handles the largest files badly, Media3 is the one library to add.
@@ -173,7 +182,8 @@ Status on 1 January 2027: done. The first full run took 19 minutes.
 ## Checking
 
 - Plain Kotlin without Android code for the S3 signing, merging, dates and journal, so these are tested on the PC.
-- S3 tests run against a local test server in Docker, never against the real bucket.
+- S3 tests run against a local test server (rclone), never against the real bucket. Set
+  `FGALLERY_TEST_S3=http://127.0.0.1:9321`, otherwise that test is skipped.
 - Smoothness is measured on the phone with `adb shell dumpsys gfxinfo`, not judged by eye alone.
 
 ## Risks

@@ -1,0 +1,431 @@
+package app.fgallery
+
+import android.app.Activity
+import android.content.ClipData
+import android.content.Intent
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.text.format.DateUtils
+import android.util.Log
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.WindowInsets
+import android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+import android.view.inputmethod.InputMethodManager
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.Switch
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
+import app.fgallery.core.Album
+import app.fgallery.core.Photo
+import java.util.concurrent.Executors
+
+class MainActivity : Activity() {
+    private val ui by lazy { Ui(this) }
+    private val gallery by lazy { Gallery.get(this) }
+    private val store by lazy { gallery.store }
+    private val originals by lazy { Originals(applicationContext, store) }
+    private val main = Handler(Looper.getMainLooper())
+    private val worker = Executors.newSingleThreadExecutor()
+
+    private lateinit var body: FrameLayout
+    private lateinit var tabs: List<View>
+    private lateinit var bar: LinearLayout
+    private lateinit var viewer: Viewer
+    private lateinit var actions: LinearLayout
+    private lateinit var counter: android.widget.TextView
+    private lateinit var notice: LinearLayout
+    private val photosGrid by lazy { grid() }
+    private val albumGrid by lazy { grid() }
+    private val favouritesGrid by lazy { grid() }
+    private val albums by lazy { Albums(this, ui, gallery.thumbs, ::openSettings, ::openAlbum) }
+
+    private enum class Page { PHOTOS, ALBUMS, FAVOURITES, ALBUM, SETTINGS }
+    private var page = Page.PHOTOS
+    private var album: String? = null
+    private var albumList: List<Album> = emptyList()
+    private var topInset = 0
+    private var backCallback: OnBackInvokedCallback? = null
+    private var statusText: android.widget.TextView? = null
+
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        window.setDecorFitsSystemWindows(false)
+        window.isNavigationBarContrastEnforced = false
+        body = FrameLayout(this)
+        tabs = listOf(R.string.tab_photos to Page.PHOTOS, R.string.tab_albums to Page.ALBUMS, R.string.tab_favourites to Page.FAVOURITES).map { (name, target) ->
+            ui.tab(getString(name)) {
+                if (page == target) currentGrid()?.toTop() else go(target)
+            }
+        }
+        bar = LinearLayout(this).apply {
+            setBackgroundColor(ui.raised)
+            tabs.forEach { addView(it, LinearLayout.LayoutParams(0, ui.dp(52), 1f)) }
+        }
+        notice = LinearLayout(this).apply { gravity = Gravity.CENTER; visibility = View.GONE }
+        counter = ui.text("", 16f, ui.ink, bold = true)
+        actions = ui.row().apply {
+            setBackgroundColor(ui.raised)
+            visibility = View.GONE
+            addView(ui.iconButton(R.drawable.close, R.string.close) { currentGrid()?.deselect() })
+            addView(counter, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = ui.dp(8) })
+            addView(ui.iconButton(R.drawable.heart, R.string.favourite) { favouriteSelected() })
+            addView(ui.iconButton(R.drawable.share, R.string.share) { currentGrid()?.let { share(it.selection.values.toList()) } })
+        }
+        viewer = Viewer(this, ui, gallery, originals).apply {
+            tileOf = { p -> currentGrid()?.place(p.key) }
+            onHole = { p -> currentGrid()?.hole = p?.key }
+            onClosed = { lightBars(); updateBack() }
+            onShare = { share(listOf(it)) }
+        }
+        val screen = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(FrameLayout(this@MainActivity).apply {
+                addView(body, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+                addView(notice, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM).apply { setMargins(ui.dp(14), 0, ui.dp(14), ui.dp(14)) })
+                addView(actions, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.TOP))
+            }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+            addView(bar)
+        }
+        val root = FrameLayout(this).apply {
+            addView(screen)
+            addView(viewer, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        }
+        screen.setOnApplyWindowInsetsListener { _, insets ->
+            val bars = insets.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            val keyboard = insets.getInsets(WindowInsets.Type.ime()).bottom
+            topInset = bars.top
+            bar.setPadding(0, 0, 0, bars.bottom)
+            bar.visibility = if (keyboard > bars.bottom) View.GONE else View.VISIBLE
+            screen.setPadding(bars.left, 0, bars.right, if (keyboard > bars.bottom) keyboard else 0)
+            actions.setPadding(ui.dp(4), bars.top, ui.dp(4), 0)
+            applyInset()
+            insets
+        }
+        setContentView(root)
+        gallery.onChange = ::changed
+        gallery.onStatus = ::statusChanged
+        gallery.photos?.let { changed() }
+        go(Page.PHOTOS)
+        lightBars()
+        if (!gallery.mayRead()) askPermission()
+    }
+
+    private fun grid() = PhotoGrid(this, ui, gallery.thumbs, store).apply {
+        setBackgroundColor(ui.surface)
+        onOpen = { i -> viewer.show(photos, i, place(photos[i].key)); darkBars(); updateBack() }
+        onSelection = ::selectionChanged
+    }
+
+    private fun currentGrid() = when (page) {
+        Page.PHOTOS -> photosGrid
+        Page.FAVOURITES -> favouritesGrid
+        Page.ALBUM -> albumGrid
+        else -> null
+    }
+
+    private fun applyInset() {
+        photosGrid.above = topInset
+        favouritesGrid.above = topInset
+        if (page == Page.ALBUMS) albums.setPadding(0, topInset, 0, 0)
+        if (page == Page.ALBUM || page == Page.SETTINGS) body.getChildAt(0)?.setPadding(0, topInset, 0, 0)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        gallery.refresh()
+        gallery.syncIfOld()
+    }
+
+    override fun onStop() {
+        viewer.pause()
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        gallery.onChange = null
+        gallery.onStatus = null
+        viewer.destroy()
+        worker.shutdownNow()
+        super.onDestroy()
+    }
+
+    // ------------------------------------------------------------ content
+
+    private fun changed() {
+        val all = gallery.photos ?: return
+        albumList = Album.of(all)
+        val hidden = store.hidden
+        photosGrid.show(if (hidden.isEmpty()) all else all.filter { p -> p.copies.any { it.album !in hidden } })
+        if (page == Page.ALBUMS) albums.show(albumList)
+        if (page == Page.FAVOURITES) favouritesGrid.show(all.filter { it in store.favourites })
+        if (page == Page.ALBUM) albumList.find { it.path == album }?.let { albumGrid.show(it.photos) } ?: go(Page.ALBUMS)
+        currentGrid()?.let { viewer.update(it.photos) }
+        showNotice()
+    }
+
+    private fun go(target: Page) {
+        currentGrid()?.deselect()
+        hideKeyboard()
+        page = target
+        statusText = null
+        val selected = when (target) { Page.PHOTOS -> 0; Page.FAVOURITES -> 2; else -> 1 }
+        tabs.forEachIndexed { i, t -> (t as android.widget.TextView).setTextColor(if (i == selected) ui.accent else ui.muted) }
+        body.removeAllViews()
+        body.addView(when (target) {
+            Page.PHOTOS -> photosGrid
+            Page.FAVOURITES -> favouritesGrid
+            Page.ALBUMS -> albums
+            Page.ALBUM -> albumPage()
+            Page.SETTINGS -> settingsPage()
+        }, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        applyInset()
+        val all = gallery.photos
+        if (all != null) when (target) {
+            Page.ALBUMS -> albums.show(albumList)
+            Page.FAVOURITES -> favouritesGrid.show(all.filter { it in store.favourites })
+            else -> Unit
+        }
+        body.getChildAt(0).run { alpha = 0f; animate().alpha(1f).setDuration(120).start() }
+        showNotice()
+        updateBack()
+    }
+
+    private fun header(name: String, back: () -> Unit) = ui.row().apply {
+        setPadding(ui.dp(4), ui.dp(4), ui.dp(14), ui.dp(4))
+        addView(ui.iconButton(R.drawable.back, R.string.back) { back() })
+        addView(ui.text(name, 19f, ui.ink, bold = true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(ui.dp(6), 0, ui.dp(8), 0) },
+            LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+    }
+
+    private fun openAlbum(a: Album) {
+        album = a.path
+        (albumGrid.parent as? android.view.ViewGroup)?.removeView(albumGrid)
+        albumGrid.show(emptyList())
+        albumGrid.show(a.photos)
+        go(Page.ALBUM)
+    }
+
+    private fun albumPage(): View {
+        val path = album!!
+        (albumGrid.parent as? android.view.ViewGroup)?.removeView(albumGrid)
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(ui.surface)
+            addView(header(path.substringAfterLast('/').ifEmpty { getString(R.string.top_folder) }) { go(Page.ALBUMS) }.apply {
+                addView(Switch(this@MainActivity).apply {
+                    text = getString(R.string.show_in_photos)
+                    setTextColor(ui.muted)
+                    textSize = 13f
+                    switchPadding = ui.dp(8)
+                    isChecked = path !in store.hidden
+                    setOnCheckedChangeListener { _, on ->
+                        store.hidden = if (on) store.hidden - path else store.hidden + path
+                        changed()
+                    }
+                })
+            })
+            addView(albumGrid, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        }
+    }
+
+    private fun showNotice() {
+        notice.removeAllViews()
+        val s = gallery.status
+        val empty = currentGrid()?.photos?.isEmpty() == true
+        val first = store.synced == 0L
+        val message = when {
+            page == Page.SETTINGS || page == Page.ALBUM -> null
+            gallery.photos == null -> null
+            s.step == Gallery.Step.PACKS || s.step == Gallery.Step.MAKING -> describe(s)
+            s.step == Gallery.Step.WIFI && first -> getString(R.string.status_wifi_first)
+            s.step == Gallery.Step.FAILED && first -> describe(s)
+            empty && (s.step == Gallery.Step.LISTING || s.step == Gallery.Step.INDEX) -> describe(s)
+            empty && page == Page.FAVOURITES -> getString(R.string.empty_favourites)
+            empty && page == Page.PHOTOS -> getString(if (gallery.mayRead() || !first) R.string.empty_photos else R.string.empty_start)
+            else -> null
+        }
+        notice.orientation = LinearLayout.VERTICAL
+        if (message != null) {
+            notice.addView(ui.notice(message))
+            if (s.step == Gallery.Step.WIFI) notice.addView(ui.button(getString(R.string.use_mobile)) { gallery.allowMobile() }, top(8))
+            if (empty && page == Page.PHOTOS) {
+                if (!gallery.mayRead()) notice.addView(ui.button(getString(R.string.allow_photos)) { askPermission() }, top(8))
+                if (store.s3() == null) notice.addView(ui.button(getString(R.string.connect)) { openSettings() }, top(8))
+            }
+        }
+        notice.visibility = if (message == null) View.GONE else View.VISIBLE
+    }
+
+    private fun top(v: Int) = LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = ui.dp(v) }
+
+    private fun describe(s: Gallery.Status) = when (s.step) {
+        Gallery.Step.NEVER -> getString(R.string.status_never)
+        Gallery.Step.LISTING -> getString(R.string.status_listing)
+        Gallery.Step.INDEX -> getString(R.string.status_index)
+        Gallery.Step.PACKS -> getString(R.string.status_packs, s.done, s.total)
+        Gallery.Step.MAKING -> getString(R.string.status_making, s.done, s.total)
+        Gallery.Step.FAILED -> getString(R.string.status_failed, s.problem)
+        Gallery.Step.WIFI -> getString(R.string.status_wifi)
+        Gallery.Step.OK -> getString(R.string.status_ok, DateUtils.formatDateTime(this, store.synced, DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_SHOW_DATE),
+            "%,d".format(gallery.photos?.size ?: 0), "%,d".format(gallery.photos?.count { it.remote == null } ?: 0))
+    }
+
+    private fun statusChanged() {
+        statusText?.text = describe(gallery.status)
+        showNotice()
+    }
+
+    // ------------------------------------------------------------ settings
+
+    private fun openSettings() = go(Page.SETTINGS)
+
+    private fun settingsPage(): View {
+        val address = ui.input(getString(R.string.endpoint), store.endpoint)
+        val bucket = ui.input(getString(R.string.bucket), store.bucket)
+        val access = ui.input(getString(R.string.access_key), store.access)
+        val saved = store.access != "" && store.secret != ""
+        val secret = ui.input(getString(if (saved) R.string.secret_kept else R.string.secret_key), secret = true)
+        val status = ui.text(describe(gallery.status), 14f, ui.muted).also { statusText = it }
+        val sizes = ui.row()
+        fun drawSizes() {
+            sizes.removeAllViews()
+            for (gb in listOf(1, 2, 5, 10)) sizes.addView(ui.choice("$gb GB", gb == store.cacheGb) {
+                store.cacheGb = gb
+                drawSizes()
+                worker.execute { originals.trim() }
+            }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { if (gb > 1) marginStart = ui.dp(8) })
+        }
+        drawSizes()
+        val kept = ui.text("", 14f, ui.muted)
+        worker.execute { val size = ui.size(originals.size()); main.post { kept.text = getString(R.string.cache_hint, size) } }
+        val content = ui.column().apply {
+            addView(ui.text(getString(R.string.sync_title), 16f, ui.ink, bold = true))
+            addView(status, ui.spaced(4))
+            addView(ui.button(getString(R.string.sync_now)) { gallery.sync() }, ui.spaced(10))
+            addView(ui.text(getString(R.string.cache_title), 16f, ui.ink, bold = true), ui.spaced(28))
+            addView(kept, ui.spaced(4))
+            addView(sizes, ui.spaced(10))
+            addView(ui.text(getString(R.string.bucket_title), 16f, ui.ink, bold = true), ui.spaced(28))
+            addView(ui.text(getString(R.string.bucket_hint), 14f, ui.muted), ui.spaced(4))
+            listOf(address, bucket, access, secret).forEach { addView(it, ui.spaced(10)) }
+            addView(ui.button(getString(R.string.save_connect)) {
+                fun read(e: android.widget.EditText) = e.text.toString().trim()
+                if (listOf(address, bucket, access).any { read(it) == "" } || read(secret) == "" && !saved) return@button ui.toast(getString(R.string.fill_all))
+                store.connect(read(address), read(bucket), read(access), read(secret).ifEmpty { null })
+                hideKeyboard()
+                gallery.sync()
+                go(Page.PHOTOS)
+            }, ui.spaced(14))
+        }
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(ui.surface)
+            addView(header(getString(R.string.settings)) { go(Page.ALBUMS) })
+            addView(ScrollView(this@MainActivity).apply { addView(content) }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        }
+    }
+
+    // ------------------------------------------------------------ selected photos
+
+    private fun selectionChanged() {
+        val n = currentGrid()?.selection?.size ?: 0
+        counter.text = getString(R.string.selected, n)
+        actions.visibility = if (n > 0) View.VISIBLE else View.GONE
+        updateBack()
+    }
+
+    private fun favouriteSelected() {
+        val grid = currentGrid() ?: return
+        val some = grid.selection.values.toList()
+        grid.deselect()
+        gallery.setFavourite(some, some.any { it !in store.favourites })
+    }
+
+    private fun share(some: List<Photo>) {
+        val waiting = some.any { it.local == null && originals.cached(it) == null }
+        worker.execute {
+            val result = runCatching {
+                some.mapIndexed { i, p ->
+                    if (waiting) main.post { if (!isDestroyed) { notice.removeAllViews(); notice.addView(ui.notice(getString(R.string.preparing, i + 1, some.size))); notice.visibility = View.VISIBLE } }
+                    originals.shareable(p)
+                }
+            }
+            main.post {
+                if (isDestroyed) return@post
+                showNotice()
+                result.onSuccess { uris ->
+                    val type = if (some.all { it.video }) "video/*" else if (some.none { it.video }) "image/*" else "*/*"
+                    val intent = if (uris.size == 1) Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0])
+                    else Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+                    intent.type = type
+                    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    intent.clipData = ClipData.newRawUri(null, uris[0]).apply { uris.drop(1).forEach { addItem(ClipData.Item(it)) } }
+                    startActivity(Intent.createChooser(intent, null))
+                    currentGrid()?.deselect()
+                }.onFailure {
+                    Log.w("fgallery", "share", it)
+                    ui.toast(getString(R.string.share_failed, gallery.explain(it)))
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ system
+
+    private fun back(): Boolean {
+        when {
+            viewer.open -> viewer.close()
+            currentGrid()?.selection?.isNotEmpty() == true -> currentGrid()!!.deselect()
+            page == Page.ALBUM || page == Page.SETTINGS -> go(Page.ALBUMS)
+            page != Page.PHOTOS -> go(Page.PHOTOS)
+            else -> return false
+        }
+        return true
+    }
+
+    /** From Android 13 on, the system must be told in advance whether the app handles "back". */
+    private fun updateBack() {
+        if (Build.VERSION.SDK_INT < 33) return
+        val needed = viewer.open || page != Page.PHOTOS || photosGrid.selection.isNotEmpty()
+        if (needed == (backCallback != null)) return
+        if (needed) backCallback = OnBackInvokedCallback { back() }.also { onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, it) }
+        else {
+            onBackInvokedDispatcher.unregisterOnBackInvokedCallback(backCallback!!)
+            backCallback = null
+        }
+    }
+
+    @Deprecated("Used before Android 13")
+    override fun onBackPressed() {
+        @Suppress("DEPRECATION")
+        if (!back()) super.onBackPressed()
+    }
+
+    private fun darkBars() = window.insetsController?.setSystemBarsAppearance(0, APPEARANCE_LIGHT_STATUS_BARS)
+    private fun lightBars() {
+        val night = resources.configuration.isNightModeActive
+        window.insetsController?.setSystemBarsAppearance(if (night) 0 else APPEARANCE_LIGHT_STATUS_BARS, APPEARANCE_LIGHT_STATUS_BARS)
+    }
+
+    private fun hideKeyboard() {
+        val focus = currentFocus ?: return
+        getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(focus.windowToken, 0)
+        focus.clearFocus()
+    }
+
+    private fun askPermission() = requestPermissions(
+        if (Build.VERSION.SDK_INT >= 33) arrayOf("android.permission.READ_MEDIA_IMAGES", "android.permission.READ_MEDIA_VIDEO")
+        else arrayOf("android.permission.READ_EXTERNAL_STORAGE"), 1)
+
+    override fun onRequestPermissionsResult(code: Int, names: Array<String>, results: IntArray) {
+        gallery.refresh()
+        showNotice()
+    }
+}
