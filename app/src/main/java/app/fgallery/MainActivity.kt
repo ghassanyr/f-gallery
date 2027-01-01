@@ -64,6 +64,7 @@ class MainActivity : Activity() {
     private var bottomInset = 0
     private var backCallback: OnBackInvokedCallback? = null
     private var statusText: android.widget.TextView? = null
+    private var backupText: android.widget.TextView? = null
     private var missingButton: View? = null
 
     override fun onCreate(state: Bundle?) {
@@ -214,6 +215,7 @@ class MainActivity : Activity() {
         hideKeyboard()
         page = target
         statusText = null
+        backupText = null
         val selected = when (target) { Page.PHOTOS -> 0; Page.FAVOURITES -> 2; else -> 1 }
         tabs.forEachIndexed { i, t -> (t as android.widget.TextView).setTextColor(if (i == selected) ui.accent else ui.muted) }
         body.removeAllViews()
@@ -361,8 +363,39 @@ class MainActivity : Activity() {
             "%,d".format(gallery.photos?.size ?: 0), "%,d".format(gallery.missing.all.size))
     }
 
+    private fun describeBackup(): String {
+        val alone = gallery.missing.all
+        val size = ui.size(alone.sumOf { it.first.size })
+        val s = gallery.backup.state
+        return when {
+            store.synced == 0L -> getString(R.string.backup_first)
+            !store.backup -> if (alone.isEmpty()) getString(R.string.backup_off_none) else getString(R.string.backup_off, count(alone.size), size)
+            s.running -> getString(R.string.backup_running, count(s.done), count(s.total), ui.size(maxOf(0, s.left)))
+            alone.isEmpty() -> getString(R.string.backup_done)
+            s.problem != "" -> getString(R.string.backup_problem, s.problem, count(alone.size), size)
+            else -> getString(R.string.backup_waiting, count(alone.size), size)
+        } + if (s.skipped > 0) "\n" + getString(R.string.backup_skipped, count(s.skipped)) else ""
+    }
+
+    /** False if something is still needed first. */
+    private fun turnBackup(on: Boolean): Boolean {
+        if (on && store.synced == 0L) { ui.toast(getString(R.string.backup_first)); return false }
+        if (on && !mayChangeFiles()) return false
+        gallery.backup.turn(on)
+        showStatus()
+        val power = getSystemService(android.os.PowerManager::class.java)
+        if (on && !power.isIgnoringBatteryOptimizations(packageName)) AlertDialog.Builder(this).setTitle(R.string.battery_title).setMessage(R.string.battery_text)
+            .setNegativeButton(R.string.cancel, null).setPositiveButton(R.string.go_on) { _, _ ->
+                @android.annotation.SuppressLint("BatteryLife")
+                val ask = Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, android.net.Uri.parse("package:$packageName"))
+                startActivity(ask)
+            }.show()
+        return true
+    }
+
     private fun showStatus() {
         statusText?.text = listOfNotNull(describe(gallery.status), getString(R.string.waiting, "%,d".format(gallery.waiting)).takeIf { gallery.waiting > 0 }).joinToString("\n")
+        backupText?.text = describeBackup()
         missingButton?.visibility = if (gallery.missing.all.isNotEmpty() && store.synced != 0L) View.VISIBLE else View.GONE
     }
 
@@ -395,10 +428,19 @@ class MainActivity : Activity() {
         val kept = ui.text("", 14f, ui.muted)
         worker.execute { val size = ui.size(originals.size()); main.post { kept.text = getString(R.string.cache_hint, size) } }
         val content = ui.column().apply {
-            addView(ui.text(getString(R.string.sync_title), 16f, ui.ink, bold = true))
+            addView(Switch(this@MainActivity).apply {
+                text = getString(R.string.backup_title)
+                setTextColor(ui.ink)
+                textSize = 16f
+                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+                isChecked = store.backup
+                setOnCheckedChangeListener { _, on -> if (on != store.backup && !turnBackup(on)) isChecked = store.backup }
+            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(ui.text("", 14f, ui.muted).also { backupText = it }, ui.spaced(4))
+            addView(ui.button(getString(R.string.missing_show)) { go(Page.MISSING) }.also { missingButton = it }, ui.spaced(10))
+            addView(ui.text(getString(R.string.sync_title), 16f, ui.ink, bold = true), ui.spaced(28))
             addView(status, ui.spaced(4))
             addView(ui.button(getString(R.string.sync_now)) { gallery.sync() }, ui.spaced(10))
-            addView(ui.button(getString(R.string.missing_show)) { go(Page.MISSING) }.also { missingButton = it }, ui.spaced(8))
             addView(ui.text(getString(R.string.cache_title), 16f, ui.ink, bold = true), ui.spaced(28))
             addView(kept, ui.spaced(4))
             addView(sizes, ui.spaced(10))

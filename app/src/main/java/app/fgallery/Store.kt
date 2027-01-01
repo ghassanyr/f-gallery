@@ -43,6 +43,14 @@ class Store private constructor(context: Context) {
     var synced: Long
         get() = prefs.getLong("synced", 0)
         set(v) = prefs.edit().putLong("synced", v).apply()
+    /** Whether new photos are uploaded by this app. */
+    var backup: Boolean
+        get() = prefs.getBoolean("backup", false)
+        set(v) = prefs.edit().putBoolean("backup", v).apply()
+    /** When everything was last found to be in the bucket. */
+    var backedUp: Long
+        get() = prefs.getLong("backedUp", 0)
+        set(v) = prefs.edit().putLong("backedUp", v).apply()
     var hidden: Set<String>
         get() = prefs.getStringSet("hidden", emptySet())!!.toSet()
         set(v) = prefs.edit().putStringSet("hidden", v).apply()
@@ -98,7 +106,8 @@ class Store private constructor(context: Context) {
         bucketFile.delete()
         index.delete()
         favouritesFile.delete()
-        prefs.edit().remove("indexTag").remove("synced").remove("favouritesPulled").remove("favouritesChanged").apply()
+        File(files, "upload.json").delete()
+        prefs.edit().remove("indexTag").remove("backup").remove("backedUp").remove("synced").remove("favouritesPulled").remove("favouritesChanged").apply()
         favourites = Favourites()
     }
 
@@ -114,6 +123,22 @@ class Store private constructor(context: Context) {
         val part = File(target.path + ".part")
         write(part)
         Files.move(part.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+    }
+
+    // ------------------------------------------------------------ checksums of files on the phone
+
+    private val sumsFile = File(files, "sums")
+    private val sums = java.util.concurrent.ConcurrentHashMap<String, String>().apply {
+        if (sumsFile.exists()) sumsFile.forEachLine { line -> if ('\t' in line) put(line.substringAfter('\t'), line.substringBefore('\t')) }
+    }
+
+    /** The ETag that a file's content has in the bucket, if it was compared since it last changed. */
+    fun sum(path: String, size: Long, modified: Long): String? = sums["$size|$modified|$path"]
+
+    @Synchronized fun setSum(path: String, size: Long, modified: Long, sum: String) {
+        if ('\n' in path) return
+        sums["$size|$modified|$path"] = sum
+        sumsFile.appendText("$sum\t$size|$modified|$path\n")
     }
 
     // ------------------------------------------------------------ favourites

@@ -191,9 +191,19 @@ Status on 1 January 2027: built and tested on the emulator with JPEG, sideways J
 
 ### 6. Uploading, replacing Zimly
 
-- Background uploads on Wi-Fi with Android's `JobScheduler`, in parts for large videos, same paths as now.
+Status on 1 January 2027: built and tested on the emulator with the local test server. The two weeks beside Zimly have
+not begun.
+
+- Background uploads on Wi-Fi with Android's `JobScheduler`, in parts of 16 MB for large videos, same paths as now.
+- Off until it is switched on in the settings, which first show how much is only on the phone.
 - A photo counts as backed up only after its size and checksum are confirmed.
-- Samsung may stop background work, so the app asks to be put on the "never sleeping" list.
+- A photo whose exact content is in the bucket already, under any name or folder, is not uploaded again.
+- If the phone has a newer version of a file, the old one in the bucket goes to the trash first.
+- Moving or deleting a file waits while it is being uploaded.
+- Samsung may stop background work, so the app asks to be left out of battery saving.
+- Only photos and videos, as far as the gallery shows them. Zimly sent hardly anything else, but it did send
+  `Pictures/.thumbnails`, which this app leaves out.
+- `FGALLERY_TEST_DELAY=0.7` slows uploads to the test server down, to have time to interrupt them.
 - **Done when:** it runs beside Zimly for two weeks and misses nothing. Then Zimly is switched off.
 
 ## Checking

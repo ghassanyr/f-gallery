@@ -28,6 +28,7 @@ import app.fgallery.core.Photo
 import app.fgallery.core.Planner
 import app.fgallery.core.Remote
 import app.fgallery.core.S3
+import app.fgallery.core.Sums
 import app.fgallery.core.TRASH
 import app.fgallery.core.Thumb
 import app.fgallery.core.isShown
@@ -53,6 +54,7 @@ class Gallery private constructor(private val app: Context) {
     val files = PhoneFiles(app)
     val thumbs = Thumbs(app, store, files)
     private val journal = Journal(File(store.files, "journal"))
+    val backup = Backup(app, store, files, this)
     private val main = Handler(Looper.getMainLooper())
     private val disk = Executors.newSingleThreadExecutor()
     private val network = Executors.newSingleThreadExecutor()
@@ -88,6 +90,7 @@ class Gallery private constructor(private val app: Context) {
         })
         connectivity.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
             override fun onCapabilitiesChanged(n: Network, c: NetworkCapabilities) {
+                if (isFree(c) && c.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) backup.onWifi()
                 if (isFree(c)) main.post { if (status.step == Step.WIFI) sync() }
                 if (c.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) && journal.pending().isNotEmpty()) push()
             }
@@ -169,8 +172,9 @@ class Gallery private constructor(private val app: Context) {
                 val turned = q.getInt(9) % 180 != 0
                 val w = q.getInt(6)
                 val h = q.getInt(7)
+                val modified = wall(Instant.ofEpochSecond(q.getLong(5)))
                 found += Local(q.getLong(0), path, q.getLong(3), if (q.isNull(4)) 0 else wall(Instant.ofEpochMilli(q.getLong(4))),
-                    wall(Instant.ofEpochSecond(q.getLong(5))), if (turned) h else w, if (turned) w else h, q.getLong(8) / 1000f)
+                    modified, if (turned) h else w, if (turned) w else h, q.getLong(8) / 1000f, store.sum(path, q.getLong(3), modified))
             }
         }
         return found
@@ -264,7 +268,7 @@ class Gallery private constructor(private val app: Context) {
         val pool = Executors.newFixedThreadPool(6)
         try {
             var problems = 0
-            for (batch in Engine.batches(journal.pending().filter { it.localDone })) {
+            for (batch in Engine.batches(Engine.free(journal.pending().filter { it.localDone }, backup.busy.toSet()))) {
                 val jobs = batch.map { op -> pool.submit(Callable { Engine(journal).remote(op, s3) }) }
                 var failure: Throwable? = null
                 for (job in jobs) try { if (job.get() != null) problems++ } catch (e: java.util.concurrent.ExecutionException) { failure = e.cause ?: e }
@@ -277,6 +281,84 @@ class Gallery private constructor(private val app: Context) {
         } finally {
             pool.shutdown()
         }
+    }
+
+    // ------------------------------------------------------------ for the backup
+
+    private val recent = ArrayList<Remote>()    // uploaded since the bucket was last read; on the disk thread
+    private var unsavedList = false
+
+    /** What is only on the phone, one file for each picture. Files outside the main storage are left out. */
+    fun unsaved(): List<Local> = disk.submit(Callable {
+        val changing = journal.pending().flatMap { listOfNotNull(it.from, it.to) }.toSet()
+        val now = wall(Instant.now())
+        Library.merge(readPhone(), known()).filter { it.remote == null }.mapNotNull { it.local }
+            .filter { it.path !in changing && now - it.modified > 10 && files.size(it.path) == it.size }
+    }).get()
+
+    fun isChanging(path: String) = journal.pending().any { it.from == path || it.to == path }
+
+    /** The version in the bucket goes to the trash, because the phone has a newer one. */
+    fun replaceInBucket(path: String, there: app.fgallery.core.Bucket.Head): Boolean {
+        val s3 = store.s3() ?: return false
+        val op = journal.add(listOf(Op(0, path, "$TRASH${System.currentTimeMillis()}/$path", false, null, there.size, there.etag))).single()
+        if (Engine(journal).remote(op, s3) != null) return false
+        disk.execute { remotes = Engine.after(known(), listOf(op)); unsavedList = true }
+        return true
+    }
+
+    fun uploaded(r: Remote) = disk.execute {
+        recent += r
+        remotes = known().filter { it.path != r.path } + r
+        unsavedList = true
+        main.removeCallbacks(reload)
+        main.postDelayed(reload, 3000)
+    }
+
+    fun saveNow() = disk.execute {
+        if (unsavedList) store.saveBucket(known())
+        unsavedList = false
+        rebuild()
+    }
+
+    /** Changes that waited for an upload. */
+    fun resume() { if (journal.pending().isNotEmpty()) push() }
+
+    fun pushAndWait() {
+        network.submit { store.s3()?.let { s3 -> runCatching { inBucket(s3) }.onFailure { Log.w("fgallery", "changes wait", it) } } }.get()
+    }
+
+    private val afterSync = ArrayList<() -> Unit>()
+
+    /** Reads the bucket again if the last time is longer ago than this, and then goes on. */
+    fun whenSynced(age: Long, block: () -> Unit) {
+        main.post {
+            if (!syncing && System.currentTimeMillis() - store.synced < age) return@post block()
+            sync()
+            if (syncing) afterSync += block else block()
+        }
+    }
+
+    /** Finds out which files of the phone are in the bucket under another name, by their content. */
+    private fun recognise() {
+        if (!files.allowed()) return
+        val (alone, there) = disk.submit(Callable { Library.merge(readPhone(), known()).filter { it.remote == null }.flatMap { p -> p.copies.mapNotNull { it.local } } to known() }).get()
+        val sizes = there.groupBy { it.size }
+        var found = 0
+        for (l in alone) {
+            val twins = sizes[l.size] ?: continue
+            if (l.sum != null || files.size(l.path) != l.size) continue
+            try {
+                val file = files.file(l.path)
+                val md5 = S3.hex(Sums.md5(file))
+                val sum = twins.find { it.etag == md5 }?.etag ?: twins.map { it.etag }.distinct().filterNot { Engine.isPlain(it) }.find { Sums.matches(file, it) == true } ?: md5
+                store.setSum(l.path, l.size, l.modified, sum)
+                found++
+            } catch (e: IOException) {
+                Log.w("fgallery", "not compared", e)
+            }
+        }
+        if (found > 0) refresh()
     }
 
     /** Another bucket was set up. Changes that wait are not meant for it. */
@@ -310,10 +392,13 @@ class Gallery private constructor(private val app: Context) {
                 result.onSuccess {
                     store.synced = System.currentTimeMillis()
                     tell(Status(Step.OK))
+                    backup.watch()
+                    backup.wake()
                 }.onFailure { e ->
                     Log.w("fgallery", "sync failed", e)
                     tell(Status(Step.FAILED, problem = explain(e)))
                 }
+                afterSync.toList().also { afterSync.clear() }.forEach { it() }
             }
         }
     }
@@ -335,6 +420,7 @@ class Gallery private constructor(private val app: Context) {
     private fun work(s3: S3) {
         inBucket(s3)
         countWaiting()
+        disk.submit { recent.clear() }.get()
         val listed = s3.listAll().filter { isShown(it.key) && it.size > 0 } + s3.listDeep(TRASH)
         tell(Status(Step.INDEX))
         readIndex(s3)
@@ -352,12 +438,14 @@ class Gallery private constructor(private val app: Context) {
         joined = makeMissing(s3, joined)
         publish(joined)
         change({ erase(expired()) })
+        recognise()
     }
 
     private fun publish(list: List<Remote>) {
         disk.execute {
             // Changes that were made while the list was being read.
-            remotes = Engine.after(list, journal.pending()).also(store::saveBucket)
+            val paths = list.mapTo(HashSet()) { it.path }
+            remotes = Engine.after(list + recent.filter { it.path !in paths }, journal.pending()).also(store::saveBucket)
         }
         refresh()
     }

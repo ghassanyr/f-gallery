@@ -4,7 +4,7 @@
 
 Bucket "test", access key "key", secret "secret". The emulator reaches it at http://10.0.2.2:9321
 """
-import base64, colorsys, datetime as dt, hashlib, http.client, http.server, io, pathlib, random, shutil, subprocess, sys
+import base64, colorsys, datetime as dt, hashlib, http.client, http.server, io, os, pathlib, random, shutil, subprocess, sys, time
 
 from PIL import Image, ImageDraw, ImageFilter
 
@@ -93,6 +93,9 @@ def build():
     shutil.rmtree(index.CACHE)
 
 
+DELAY = float(os.environ.get("FGALLERY_TEST_DELAY", 0))    # seconds for each upload, to have time to interrupt it
+
+
 class Corrector(http.server.BaseHTTPRequestHandler):
     """Passes everything on to rclone. Its answer to a request for part of a file has the status 200 instead of 206,
     which Android's video player refuses. Hetzner answers correctly."""
@@ -120,6 +123,8 @@ class Corrector(http.server.BaseHTTPRequestHandler):
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         if self.path.partition("?")[2].startswith("lifecycle"):
             return self.lifecycle(body)
+        if self.command == "PUT":
+            time.sleep(DELAY)
         there = http.client.HTTPConnection("127.0.0.1", PORT + 1, timeout=60)
         there.putrequest(self.command, self.path, skip_host=True, skip_accept_encoding=True)
         for k, v in self.headers.items():

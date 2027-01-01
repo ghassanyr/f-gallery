@@ -23,8 +23,8 @@ class About(val taken: Long, val guessed: Boolean, val w: Int, val h: Int, val s
 
 class Remote(val path: String, val size: Long, val etag: String, val modified: Long, val about: About?)
 
-/** [taken] is what Android believes, 0 if unknown. */
-class Local(val id: Long, val path: String, val size: Long, val taken: Long, val modified: Long, val w: Int, val h: Int, val seconds: Float)
+/** [taken] is what Android believes, 0 if unknown. [sum] is the ETag that this content has in the bucket, if it was compared. */
+class Local(val id: Long, val path: String, val size: Long, val taken: Long, val modified: Long, val w: Int, val h: Int, val seconds: Float, val sum: String? = null)
 
 /** One file, on the phone, in the bucket, or the same on both. */
 class Copy(val path: String, val size: Long, val local: Local?, val remote: Remote?) {
@@ -67,7 +67,7 @@ object Library {
         remotes.forEach { there[it.path] = it }
         val groups = LinkedHashMap<String, ArrayList<Copy>>((locals.size + remotes.size) * 2)
         fun add(copy: Copy) {
-            val key = copy.remote?.let { contentKey(it.etag, it.size) } ?: pathKey(copy.path, copy.size)
+            val key = copy.remote?.let { contentKey(it.etag, it.size) } ?: copy.local?.sum?.let { contentKey(it, copy.size) } ?: pathKey(copy.path, copy.size)
             groups.getOrPut(key) { ArrayList(1) } += copy
         }
         for (l in locals) {

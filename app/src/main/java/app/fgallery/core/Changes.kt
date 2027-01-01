@@ -203,6 +203,16 @@ class Engine(private val journal: Journal) {
             return all
         }
 
+        /** The changes that can go on while files at [busy] are being uploaded. What builds on a waiting change waits too. */
+        fun free(ops: List<Op>, busy: Set<String>): List<Op> {
+            if (busy.isEmpty()) return ops
+            val closed = HashSet(busy)
+            return ops.filter { op ->
+                val paths = listOfNotNull(op.from, op.to)
+                paths.none { it in closed }.also { if (!it) closed += paths }
+            }
+        }
+
         /** What the bucket holds once these changes are done. Changes that are in the list already make no difference. */
         fun after(remotes: List<Remote>, ops: List<Op>): List<Remote> {
             if (ops.all { it.remoteDone }) return remotes

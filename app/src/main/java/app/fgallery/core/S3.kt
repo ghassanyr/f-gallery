@@ -22,7 +22,7 @@ import javax.crypto.spec.SecretKeySpec
 import javax.xml.parsers.SAXParserFactory
 
 /** The few S3 requests that the gallery needs, signed with AWS Signature Version 4. */
-class S3(endpoint: String, private val bucket: String, private val access: String, private val secret: String) : Bucket {
+class S3(endpoint: String, private val bucket: String, private val access: String, private val secret: String) : Target {
     class Failed(val status: Int, message: String) : IOException(message)
     class Found(val key: String, val size: Long, val etag: String, val modified: Instant)
     private class Page(val files: List<Found>, val folders: List<String>, val next: String?)
@@ -181,6 +181,35 @@ class S3(endpoint: String, private val bucket: String, private val access: Strin
         send("DELETE", key).run { if (responseCode != 204) inputStream.close() }
     }
 
+    private fun sum(md5: ByteArray) = "content-md5" to Base64.getEncoder().encodeToString(md5)
+    // The same name and form that rclone uses for the time of a file.
+    private fun time(modified: Long) = "x-amz-meta-mtime" to "${modified / 1000}"
+    private fun HttpURLConnection.etag() = (getHeaderField("ETag") ?: "").trim('"').also { inputStream.close() }
+    private fun HttpURLConnection.text() = inputStream.use { it.readBytes().decodeToString() }
+
+    override fun put(key: String, file: File, md5: ByteArray, type: String, modified: Long) =
+        send("PUT", key, type = type, extra = mapOf(sum(md5), time(modified)), wait = 120_000, file = Piece(file, 0, file.length())).etag()
+
+    override fun begin(key: String, type: String, modified: Long) =
+        send("POST", key, mapOf("uploads" to ""), ByteArray(0), type, mapOf(time(modified))).text()
+            .let { Regex("<UploadId>(.*?)</UploadId>").find(it)?.groupValues?.get(1) } ?: throw IOException("The bucket did not begin the upload")
+
+    override fun part(key: String, upload: String, number: Int, file: File, start: Long, length: Long, md5: ByteArray) =
+        send("PUT", key, mapOf("partNumber" to "$number", "uploadId" to upload), extra = mapOf(sum(md5)), wait = 120_000, file = Piece(file, start, length)).etag()
+
+    override fun finish(key: String, upload: String, etags: List<String>): String {
+        val body = etags.withIndex().joinToString("", "<CompleteMultipartUpload>", "</CompleteMultipartUpload>") { (i, e) -> "<Part><PartNumber>${i + 1}</PartNumber><ETag>\"$e\"</ETag></Part>" }
+        val answer = send("POST", key, mapOf("uploadId" to upload), body.toByteArray(), "application/xml", wait = 15 * 60_000).text()
+        if ("<Error>" in answer) throw IOException("The bucket could not join the parts")
+        return Regex("<ETag>(.*?)</ETag>").find(answer)?.groupValues?.get(1)?.replace("&quot;", "")?.replace("&#34;", "")?.trim('"') ?: ""
+    }
+
+    override fun abort(key: String, upload: String) {
+        send("DELETE", key, mapOf("uploadId" to upload)).run { if (responseCode != 204) inputStream.close() }
+    }
+
+    private class Piece(val file: File, val start: Long, val length: Long)
+
     /** The bucket's own cleanup rules as XML, or null if it has none. */
     fun rules(): String? = try {
         send("GET", "", mapOf("lifecycle" to "")).inputStream.use { it.readBytes().decodeToString() }.takeIf { "<Rule>" in it }
@@ -200,7 +229,7 @@ class S3(endpoint: String, private val bucket: String, private val access: Strin
     }
 
     private fun send(method: String, key: String, query: Map<String, String> = emptyMap(), body: ByteArray? = null, type: String? = null,
-                     extra: Map<String, String> = emptyMap(), wait: Int = 30_000): HttpURLConnection {
+                     extra: Map<String, String> = emptyMap(), wait: Int = 30_000, file: Piece? = null): HttpURLConnection {
         val now = Instant.now()
         val hash = if (body == null) UNSIGNED else hex(sha256(body))
         val headers = sortedMapOf("host" to host, "x-amz-content-sha256" to hash, "x-amz-date" to STAMP.format(now))
@@ -221,6 +250,24 @@ class S3(endpoint: String, private val bucket: String, private val access: Strin
             if (type != null) c.setRequestProperty("Content-Type", type)
             c.setFixedLengthStreamingMode(body.size)
             c.outputStream.use { it.write(body) }
+        }
+        if (file != null) {
+            c.doOutput = true
+            if (type != null) c.setRequestProperty("Content-Type", type)
+            c.setFixedLengthStreamingMode(file.length)
+            java.io.RandomAccessFile(file.file, "r").use { from ->
+                from.seek(file.start)
+                c.outputStream.use { to ->
+                    val buffer = ByteArray(1 shl 16)
+                    var left = file.length
+                    while (left > 0) {
+                        val n = from.read(buffer, 0, minOf(left, buffer.size.toLong()).toInt())
+                        if (n < 0) throw IOException("The file has become shorter")
+                        to.write(buffer, 0, n)
+                        left -= n
+                    }
+                }
+            }
         }
         val status = c.responseCode
         if (status !in 200..299) {
