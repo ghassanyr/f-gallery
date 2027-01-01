@@ -47,6 +47,9 @@ class Viewer(private val activity: Activity, private val ui: Ui, private val gal
     var onClosed: () -> Unit = {}
     var onShare: (Photo) -> Unit = {}
     var onDelete: (Photo) -> Unit = {}
+    var onEdit: (Photo, Bitmap) -> Unit = { _, _ -> }
+    /** A new file that is shown as soon as the library knows it. */
+    var awaited: String? = null
     var onRestore: (Photo) -> Unit = {}
     private var deleted = false     // shows the trash
 
@@ -84,6 +87,10 @@ class Viewer(private val activity: Activity, private val ui: Ui, private val gal
     private val detail = ui.text("", 13f, Color.argb(200, 255, 255, 255))
     private val heart = ui.iconButton(R.drawable.heart, R.string.favourite, Color.WHITE) { toggleHeart() }
     private val share = ui.iconButton(R.drawable.share, R.string.share, Color.WHITE) { current?.let(onShare) }
+    private val edit = ui.iconButton(R.drawable.crop, R.string.edit, Color.WHITE) {
+        // Only what can be seen can be edited. One that is still loading gets a moment.
+        current?.let { p -> pages[index]?.sharp?.let { onEdit(p, it) } ?: ui.toast(activity.getString(R.string.still_loading)) }
+    }
     private val restore = ui.iconButton(R.drawable.restore, R.string.restore, Color.WHITE) { current?.let(onRestore) }
     private val top = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
@@ -97,7 +104,7 @@ class Viewer(private val activity: Activity, private val ui: Ui, private val gal
         addView(player.controls, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         addView(ui.row().apply {
             gravity = Gravity.CENTER
-            listOf(heart, restore, share, ui.iconButton(R.drawable.delete, R.string.delete, Color.WHITE) { current?.let(onDelete) })
+            listOf(heart, restore, share, edit, ui.iconButton(R.drawable.delete, R.string.delete, Color.WHITE) { current?.let(onDelete) })
                 .forEach { addView(it, LinearLayout.LayoutParams(ui.dp(72), ui.dp(56))) }
         })
     }
@@ -164,6 +171,7 @@ class Viewer(private val activity: Activity, private val ui: Ui, private val gal
         pages.values.forEach { it.gone = true }
         pages.clear()
         photos = emptyList()
+        awaited = null
         onHole(null)
         onClosed()
     }
@@ -204,22 +212,16 @@ class Viewer(private val activity: Activity, private val ui: Ui, private val gal
     fun update(list: List<Photo>) {
         if (!open || closing) return
         val key = current?.key ?: return
+        val new = awaited?.let { path -> list.indexOfFirst { p -> p.copies.any { it.path == path } } } ?: -1
+        if (new >= 0) {
+            awaited = null
+            return jump(list, new)
+        }
         val i = list.indexOfFirst { it.key == key }
         if (i < 0) {
             // It was deleted or moved: the next one takes its place.
             if (list.isEmpty()) return close()
-            player.stop()
-            reset()
-            pages.values.forEach { it.gone = true }
-            pages.clear()
-            photos = list
-            index = min(index, list.size - 1)
-            onHole(current)
-            load()
-            describe()
-            arrived()
-            stage.invalidate()
-            return
+            return jump(list, min(index, list.size - 1))
         }
         photos = list
         if (i != index) {
@@ -232,6 +234,20 @@ class Viewer(private val activity: Activity, private val ui: Ui, private val gal
         }
         load()
         describe()
+    }
+
+    private fun jump(list: List<Photo>, to: Int) {
+        player.stop()
+        reset()
+        pages.values.forEach { it.gone = true }
+        pages.clear()
+        photos = list
+        index = to
+        onHole(current)
+        load()
+        describe()
+        arrived()
+        stage.invalidate()
     }
 
     // ------------------------------------------------------------ pictures
@@ -303,6 +319,8 @@ class Viewer(private val activity: Activity, private val ui: Ui, private val gal
         heart.setImageDrawable(ui.icon(if (on) R.drawable.heart_full else R.drawable.heart, if (on) Color.rgb(0xFF, 0x5A, 0x6E) else Color.WHITE))
         heart.isSelected = on
         player.controls.visibility = if (p.video) VISIBLE else GONE
+        // An edited GIF would be a single frame.
+        edit.visibility = if (p.video || deleted || p.first.name.endsWith(".gif", ignoreCase = true)) GONE else VISIBLE
     }
 
     private fun toggleHeart() {

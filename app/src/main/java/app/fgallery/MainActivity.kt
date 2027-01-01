@@ -43,6 +43,7 @@ class MainActivity : Activity() {
     private lateinit var actions: LinearLayout
     private var normalActions: List<View> = emptyList()
     private var trashActions: List<View> = emptyList()
+    private lateinit var editor: Editor
     private lateinit var counter: android.widget.TextView
     private lateinit var notice: LinearLayout
     private val photosGrid by lazy { grid() }
@@ -107,6 +108,11 @@ class MainActivity : Activity() {
             onShare = { share(listOf(it)) }
             onDelete = { if (page == Page.TRASH) erase(listOf(it)) else trash(listOf(it)) }
             onRestore = { restore(listOf(it)) }
+            onEdit = { p, picture -> if (mayChangeFiles()) { editor.show(p, picture); updateBack() } }
+        }
+        editor = Editor(this, ui).apply {
+            onSave = ::saveEdited
+            onClosed = { updateBack(); placeNotice() }
         }
         val screen = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -119,6 +125,7 @@ class MainActivity : Activity() {
         val root = FrameLayout(this).apply {
             addView(screen)
             addView(viewer, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            addView(editor, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
             addView(notice, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM))
         }
         screen.setOnApplyWindowInsetsListener { _, insets ->
@@ -421,6 +428,7 @@ class MainActivity : Activity() {
                 gallery.sync()
                 go(Page.PHOTOS)
             }, ui.spaced(8))
+            addView(oldVersions())
         }
         showStatus()
         return LinearLayout(this).apply {
@@ -429,6 +437,30 @@ class MainActivity : Activity() {
             addView(header(getString(R.string.settings)) { go(Page.ALBUMS) })
             addView(ScrollView(this@MainActivity).apply { addView(content) }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         }
+    }
+
+    /** Says how long the bucket keeps deleted files, and offers a limit if there is none. Empty until the bucket has answered. */
+    private fun oldVersions(): View = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        fun draw(result: Result<String?>, asked: Boolean) {
+            removeAllViews()
+            val rules = result.getOrElse {
+                if (!asked) return
+                null
+            }
+            val days = S3.oldVersionDays(rules)
+            addView(ui.text(getString(R.string.versions_title), 16f, ui.ink, bold = true), ui.spaced(28))
+            addView(ui.text(when {
+                result.isFailure -> getString(R.string.versions_failed, gallery.explain(result.exceptionOrNull()!!))
+                days != null -> getString(R.string.versions_days, days)
+                rules != null -> getString(R.string.versions_other)
+                else -> getString(R.string.versions_kept)
+            }, 14f, ui.muted), ui.spaced(4))
+            if (days == null && rules == null) addView(ui.button(getString(R.string.versions_erase, OLD_VERSION_DAYS)) {
+                gallery.oldVersions(OLD_VERSION_DAYS) { draw(it, true) }
+            }, ui.spaced(10))
+        }
+        gallery.oldVersions { draw(it, false) }
     }
 
     // ------------------------------------------------------------ selected photos
@@ -460,8 +492,10 @@ class MainActivity : Activity() {
     private fun count(n: Int) = "%,d".format(n)
 
     /** True if nothing stands in the way. Files that are only in the bucket need no permission. */
-    private fun allowed(some: List<Photo>): Boolean {
-        if (gallery.files.allowed() || some.none { p -> p.copies.any { it.local != null } }) return true
+    private fun allowed(some: List<Photo>) = some.none { p -> p.copies.any { it.local != null } } || mayChangeFiles()
+
+    private fun mayChangeFiles(): Boolean {
+        if (gallery.files.allowed()) return true
         AlertDialog.Builder(this).setTitle(R.string.files_title).setMessage(R.string.files_text)
             .setNegativeButton(R.string.cancel, null)
             .setPositiveButton(R.string.open_settings) { _, _ ->
@@ -485,6 +519,23 @@ class MainActivity : Activity() {
         val shared = if (page == Page.ALBUM) 0 else some.count { it.copies.size > 1 }
         if (shared == 0) go() else AlertDialog.Builder(this).setMessage(getString(R.string.several_albums, count(shared)))
             .setNegativeButton(R.string.cancel, null).setPositiveButton(R.string.delete) { _, _ -> go() }.show()
+    }
+
+    private val editing by lazy { Editing(applicationContext, gallery.files, originals) }
+
+    private fun saveEdited(p: Photo, crop: app.fgallery.core.Crop) {
+        val beside = (p.copies.find { page == Page.ALBUM && it.album == album } ?: p.first).path
+        gallery.edit(p, beside, crop, editing) { result ->
+            if (isDestroyed) return@edit
+            result.onSuccess { (path, smaller) ->
+                if (viewer.current?.key == p.key) viewer.awaited = path
+                editor.close()
+                say(getString(if (smaller) R.string.edited_smaller else R.string.edited))
+            }.onFailure {
+                editor.setSaving(false)
+                ui.toast(getString(R.string.edit_failed, gallery.explain(it)))
+            }
+        }
     }
 
     private fun restore(some: List<Photo>) {
@@ -626,6 +677,7 @@ class MainActivity : Activity() {
 
     private fun back(): Boolean {
         when {
+            editor.open -> editor.leave()
             viewer.open -> viewer.close()
             currentGrid()?.selection?.isNotEmpty() == true -> currentGrid()!!.deselect()
             page == Page.MISSING -> go(Page.SETTINGS)
@@ -675,4 +727,6 @@ class MainActivity : Activity() {
         gallery.refresh()
         showNotice()
     }
+
+    private companion object { const val OLD_VERSION_DAYS = 14 }
 }

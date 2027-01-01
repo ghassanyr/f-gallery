@@ -177,7 +177,13 @@ The engine is interrupted before and after every single step in the tests, 176 t
 
 ### 5. Editing
 
-- Crop and rotate. The result is a new file next to the original, with the same date and location.
+Status on 1 January 2027: built and tested on the emulator with JPEG, sideways JPEG, PNG, HEIC and a 200 megapixel photo.
+
+- Crop and rotate. The result is a new file next to the original, with the same date and location, named `..._edited`.
+- A JPEG that is only rotated keeps its full quality, because just its orientation is changed. Cropped ones are saved
+  again at quality 95. PNG stays PNG, everything else becomes JPEG.
+- Photos above 100 megapixels come out a little smaller when cropped, and the app says so.
+- Videos and GIFs cannot be edited. The new file is only on the phone until Zimly, later phase 6, uploads it.
 - **Done when:** an edited photo appears beside its original, which is unchanged.
 
 ### 6. Uploading, replacing Zimly
@@ -198,7 +204,8 @@ The engine is interrupted before and after every single step in the tests, 176 t
 
 - **The bucket holds the only copy of everything no longer on the phone.** Versioning is on since 1 January 2027, so a
   file that is erased by mistake can still be brought back in the bucket. Old versions take up space, also after
-  a move or an emptied trash, until a rule removes them. There is no such rule yet.
+  a move or an emptied trash. A bucket rule that erases them after 14 days is set once from the app's settings,
+  because rclone cannot set such rules. The app never replaces rules that are already there.
 - ETags of large files change when they are copied, so a moved video may need its thumbnail made again.
 - Some dates will be wrong, mostly for files received through other apps.
 - The smoothness goals are untested until phase 3 measures them.

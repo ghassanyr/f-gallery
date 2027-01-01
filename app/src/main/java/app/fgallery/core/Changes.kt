@@ -243,6 +243,13 @@ class Planner(private val locals: Map<String, Long>, remotes: List<Remote>, priv
         return result
     }
 
+    /** The name for an edited copy, beside the file at [path]. */
+    fun edited(path: String, ending: String): String {
+        val name = path.substringAfterLast('/')
+        val stem = (if ('.' in name) name.substringBeforeLast('.') else name).replace(Regex("_edited( \\(\\d+\\))?$"), "")
+        return free(path.substring(0, path.length - name.length) + stem + "_edited." + ending)
+    }
+
     fun trash(paths: List<String>) = paths.distinct().map { op(it, "$TRASH$now/$it") }
     fun restore(paths: List<String>) = paths.distinct().map { op(it, free(trashedFrom(it))) }
     fun erase(paths: List<String>) = paths.distinct().map { op(it, null) }

@@ -159,6 +159,20 @@ class CoreTest {
         assertArrayEquals("a failed download must not replace the file", data, file.readBytes())
         file.delete()
         assertEquals(403, (runCatching { S3(url, "test", "key", "wrong").listAll() }.exceptionOrNull() as S3.Failed).status)
+        if (s3.rules() == null) s3.eraseOldVersions(14)     // the server keeps it until it stops
+        assertEquals(14, S3.oldVersionDays(s3.rules()))
+        assertTrue("rules must not be replaced", runCatching { s3.eraseOldVersions(3) }.exceptionOrNull() is java.io.IOException)
+        assertEquals(14, S3.oldVersionDays(s3.rules()))
         println("S3 round trip passed")
+    }
+
+    @Test fun readsCleanupRules() {
+        fun rule(status: String, prefix: String) = "<LifecycleConfiguration><Rule><Status>$status</Status>$prefix<NoncurrentVersionExpiration><NoncurrentDays>14</NoncurrentDays></NoncurrentVersionExpiration></Rule></LifecycleConfiguration>"
+        assertEquals(14, S3.oldVersionDays(rule("Enabled", "<Filter><Prefix/></Filter>")))
+        assertEquals(14, S3.oldVersionDays(rule("Enabled", "<Prefix></Prefix>")))
+        assertNull(S3.oldVersionDays(rule("Disabled", "")))
+        assertNull(S3.oldVersionDays(rule("Enabled", "<Filter><Prefix>logs/</Prefix></Filter>")))
+        assertNull(S3.oldVersionDays("<Rule><Status>Enabled</Status><Expiration><Days>3</Days></Expiration></Rule>"))
+        assertNull(S3.oldVersionDays(null))
     }
 }

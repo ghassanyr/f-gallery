@@ -13,6 +13,7 @@ import java.security.MessageDigest
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+import java.util.Base64
 import java.util.concurrent.Callable
 import java.util.concurrent.ExecutorCompletionService
 import java.util.concurrent.Executors
@@ -180,6 +181,24 @@ class S3(endpoint: String, private val bucket: String, private val access: Strin
         send("DELETE", key).run { if (responseCode != 204) inputStream.close() }
     }
 
+    /** The bucket's own cleanup rules as XML, or null if it has none. */
+    fun rules(): String? = try {
+        send("GET", "", mapOf("lifecycle" to "")).inputStream.use { it.readBytes().decodeToString() }.takeIf { "<Rule>" in it }
+    } catch (e: Failed) {
+        if (e.status == 404) null else throw e
+    }
+
+    /** Lets the bucket erase versions that were replaced or deleted [days] ago. Files as they are now are not touched. */
+    fun eraseOldVersions(days: Int) {
+        // Saving rules replaces all that are there.
+        if (rules() != null) throw IOException("The bucket already has rules")
+        val body = ("<LifecycleConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Rule><ID>f-gallery-old-versions</ID><Filter><Prefix></Prefix></Filter>" +
+            "<Status>Enabled</Status><NoncurrentVersionExpiration><NoncurrentDays>$days</NoncurrentDays></NoncurrentVersionExpiration></Rule></LifecycleConfiguration>").toByteArray()
+        val sum = Base64.getEncoder().encodeToString(MessageDigest.getInstance("MD5").digest(body))
+        send("PUT", "", mapOf("lifecycle" to ""), body, "application/xml", mapOf("content-md5" to sum)).run { if (responseCode != 204) inputStream.close() }
+        if (oldVersionDays(rules()) != days) throw IOException("The bucket did not keep the rule")
+    }
+
     private fun send(method: String, key: String, query: Map<String, String> = emptyMap(), body: ByteArray? = null, type: String? = null,
                      extra: Map<String, String> = emptyMap(), wait: Int = 30_000): HttpURLConnection {
         val now = Instant.now()
@@ -242,6 +261,11 @@ class S3(endpoint: String, private val bucket: String, private val access: Strin
         private val STAMP = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC)
         private val DAY = DateTimeFormatter.ofPattern("yyyyMMdd").withZone(ZoneOffset.UTC)
         private const val DIGITS = "0123456789abcdef"
+
+        /** After how many days the rules erase old versions, in the whole bucket. Null if they do not. */
+        fun oldVersionDays(rules: String?): Int? = rules?.let { Regex("<Rule>.*?</Rule>", RegexOption.DOT_MATCHES_ALL).findAll(it) }?.map { it.value }
+            ?.filter { Regex("<Status>\\s*Enabled\\s*</Status>") in it && !Regex("<Prefix>[^<]+</Prefix>").containsMatchIn(it) && "<Tag>" !in it }
+            ?.firstNotNullOfOrNull { Regex("<NoncurrentDays>\\s*(\\d+)\\s*</NoncurrentDays>").find(it)?.groupValues?.get(1)?.toInt() }
 
         fun encode(text: String) = buildString {
             for (b in text.toByteArray()) {

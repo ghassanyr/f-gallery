@@ -16,6 +16,7 @@ import android.os.Looper
 import android.provider.MediaStore
 import android.util.Log
 import app.fgallery.core.About
+import app.fgallery.core.Crop
 import app.fgallery.core.Dates
 import app.fgallery.core.Engine
 import app.fgallery.core.Favourites
@@ -115,6 +116,18 @@ class Gallery private constructor(private val app: Context) {
         }
     }
 
+    /** What happens to old versions in the bucket, or with [days] a rule that erases them. Answers on the main thread. */
+    fun oldVersions(days: Int? = null, answer: (Result<String?>) -> Unit) {
+        val s3 = store.s3() ?: return
+        kotlin.concurrent.thread {
+            val rules = runCatching {
+                if (days != null) s3.eraseOldVersions(days)
+                s3.rules()
+            }.onFailure { Log.w("fgallery", "bucket rules", it) }
+            main.post { answer(rules) }
+        }
+    }
+
     /** Reads the phone again and merges it with the last known bucket. */
     fun refresh() = disk.execute { rebuild() }
 
@@ -209,6 +222,23 @@ class Gallery private constructor(private val app: Context) {
             done(good)
         }
         push()
+    }
+
+    /** Saves an edited copy beside the file at [path]. Answers on the main thread with its path. */
+    fun edit(photo: Photo, path: String, crop: Crop, editing: Editing, done: (Result<Pair<String, Boolean>>) -> Unit) {
+        kotlin.concurrent.thread {
+            val made = runCatching { editing.make(photo, crop) }
+            disk.execute {
+                val saved = made.mapCatching { m ->
+                    val locals = (readPhone() + files.trash()).associate { it.path to it.size }
+                    val to = Planner(locals, known(), System.currentTimeMillis()).edited(path, m.ending)
+                    files.move(m.path, to)
+                    files.announce(listOf(to)) { refresh() }
+                    to to m.smaller
+                }.onFailure { Log.w("fgallery", "not edited", it) }
+                main.post { done(saved) }
+            }
+        }
     }
 
     private val pushing = java.util.concurrent.atomic.AtomicBoolean()

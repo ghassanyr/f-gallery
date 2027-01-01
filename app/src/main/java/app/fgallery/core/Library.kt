@@ -92,7 +92,8 @@ object Library {
             androids != null -> minOf(androids, about?.taken ?: Long.MAX_VALUE)
             else -> about?.taken ?: copies.mapNotNull { it.remote }.minOf { it.modified }
         }
-        return Photo(key, copies, taken, named == null, about)
+        // Android fills in "taken" only from a date inside the file.
+        return Photo(key, copies, taken, named == null && copies.none { it.local != null && it.local.taken != 0L }, about)
     }
 
     /** Why photos are not backed up: [moved] ones have a twin with the same name and size in another folder of the bucket. */

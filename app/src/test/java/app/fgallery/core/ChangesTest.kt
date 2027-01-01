@@ -112,6 +112,18 @@ class ChangesTest {
         assertEquals(listOf("A/v (2).jpg"), w.planner().put(listOf("A/v.jpg"), "A", true).map { it.to })
     }
 
+    @Test fun editedCopiesGetTheirOwnName() {
+        val w = World(mutableMapOf("A/v.heic" to "1", "A/v_edited.jpg" to "2"), mutableMapOf("A/20240102_030405.jpg" to "3"))
+        assertEquals("A/v_edited (2).jpg", w.planner().edited("A/v.heic", "jpg"))
+        assertEquals("A/20240102_030405_edited.jpg", w.planner().edited("A/20240102_030405.jpg", "jpg"))
+        assertEquals("x.y/v_edited.png", w.planner().edited("x.y/v", "png"))
+        assertEquals("A/v_edited (2).jpg", w.planner().edited("A/v_edited.jpg", "jpg"))
+        assertEquals("A/w_edited.jpg", w.planner().edited("A/w_edited (3).jpg", "jpg"))
+        // The date in the name still counts.
+        assertEquals(Dates.fromName("20240102_030405.jpg"), Dates.fromName("20240102_030405_edited.jpg"))
+        assertEquals(Dates.fromName("IMG-20240102-WA0007.jpg"), Dates.fromName("IMG-20240102-WA0007_edited (2).jpg"))
+    }
+
     @Test fun aFileThatChangedMeanwhileIsLeftAlone() = temp { j ->
         val w = World(mutableMapOf(a to "apple"), mutableMapOf(a to "apple", b to "banana"))
         j.add(w.planner().trash(listOf(a, b)))

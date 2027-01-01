@@ -4,7 +4,7 @@
 
 Bucket "test", access key "key", secret "secret". The emulator reaches it at http://10.0.2.2:9321
 """
-import colorsys, datetime as dt, hashlib, http.client, http.server, io, pathlib, random, shutil, subprocess, sys
+import base64, colorsys, datetime as dt, hashlib, http.client, http.server, io, pathlib, random, shutil, subprocess, sys
 
 from PIL import Image, ImageDraw, ImageFilter
 
@@ -97,9 +97,29 @@ class Corrector(http.server.BaseHTTPRequestHandler):
     """Passes everything on to rclone. Its answer to a request for part of a file has the status 200 instead of 206,
     which Android's video player refuses. Hetzner answers correctly."""
     protocol_version = "HTTP/1.1"
+    rules = None    # rclone knows no cleanup rules
+
+    def lifecycle(self, body):
+        answer, status = b"", 200
+        if self.command == "PUT":
+            right = base64.b64encode(hashlib.md5(body).digest()).decode()
+            if self.headers.get("Content-MD5") == right:
+                Corrector.rules = body
+            else:
+                status, answer = 400, b"<Error><Code>InvalidDigest</Code></Error>"
+        elif Corrector.rules is None:
+            status, answer = 404, b"<Error><Code>NoSuchLifecycleConfiguration</Code></Error>"
+        else:
+            answer = Corrector.rules
+        self.send_response_only(status)
+        self.send_header("Content-Length", str(len(answer)))
+        self.end_headers()
+        self.wfile.write(answer)
 
     def handle_any(self):
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if self.path.partition("?")[2].startswith("lifecycle"):
+            return self.lifecycle(body)
         there = http.client.HTTPConnection("127.0.0.1", PORT + 1, timeout=60)
         there.putrequest(self.command, self.path, skip_host=True, skip_accept_encoding=True)
         for k, v in self.headers.items():
