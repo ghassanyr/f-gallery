@@ -1,11 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="surface">#F4F6F7</color>
+    <color name="surface">#F6F5F8</color>
     <color name="raised">#FFFFFF</color>
-    <color name="ink">#14212B</color>
-    <color name="muted">#586874</color>
-    <color name="accent">#0A6480</color>
+    <color name="high">#EAE7F0</color>
+    <color name="ink">#1A1820</color>
+    <color name="muted">#5F5A69</color>
+    <color name="accent">#6543B8</color>
     <color name="on_accent">#FFFFFF</color>
-    <color name="notice">#FFF0CC</color>
-    <color name="icon_background">#0A6480</color>
+    <color name="danger">#B3263A</color>
+    <color name="icon_background">#4B2F96</color>
 </resources>

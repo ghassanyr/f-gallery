@@ -1,9 +1,11 @@
 package app.fgallery
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
 import android.text.InputType
 import android.util.TypedValue
 import android.view.Gravity
@@ -25,7 +27,9 @@ class Ui(private val activity: Activity) {
     val muted = activity.getColor(R.color.muted)
     val accent = activity.getColor(R.color.accent)
     val onAccent = activity.getColor(R.color.on_accent)
-    private val notice = activity.getColor(R.color.notice)
+    val danger = activity.getColor(R.color.danger)
+    /** One step above [raised], for what lies on a card. */
+    val high = activity.getColor(R.color.high)
     private val ripple = attribute(android.R.attr.selectableItemBackground)
     private val round = attribute(android.R.attr.selectableItemBackgroundBorderless)
 
@@ -71,11 +75,12 @@ class Ui(private val activity: Activity) {
         tappable(action)
     }
 
-    fun button(label: String, action: () -> Unit) = text(label, 15f, accent, bold = true).apply {
+    /** The [primary] one is what most people came for. There is one on a screen at most. */
+    fun button(label: String, primary: Boolean = false, action: () -> Unit) = text(label, 15f, if (primary) onAccent else accent, bold = true).apply {
         gravity = Gravity.CENTER
         minHeight = dp(48)
         setPadding(dp(18), 0, dp(18), 0)
-        background = box(raised, 10)
+        background = box(if (primary) accent else high, 12)
         clipToOutline = true
         tappable(action)
     }
@@ -109,21 +114,59 @@ class Ui(private val activity: Activity) {
         isSaveEnabled = !secret
         setPadding(dp(14), 0, dp(14), 0)
         minHeight = dp(50)
-        background = box(raised, 10)
+        background = box(high, 12)
+    }
+
+    /** An input with its name above, which stays readable once the field is filled. */
+    fun field(label: String, input: EditText) = LinearLayout(activity).apply {
+        orientation = LinearLayout.VERTICAL
+        addView(text(label, 13f, muted).apply { setPadding(dp(2), 0, 0, dp(6)); labelFor = input.also { if (it.id == View.NO_ID) it.id = View.generateViewId() }.id })
+        addView(input, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+    }
+
+    /** Things that belong together. */
+    fun card() = LinearLayout(activity).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(16), dp(16), dp(16), dp(16))
+        background = box(raised, 16)
+    }
+
+    /** A question in the colours of the app. [danger] is for what cannot easily be taken back. */
+    fun dialog(title: String?, message: String?, yes: String, danger: Boolean = false, content: View? = null, action: () -> Unit) {
+        val dialog = AlertDialog.Builder(activity).setTitle(title).setMessage(message).setView(content)
+            .setNegativeButton(R.string.cancel, null).setPositiveButton(yes) { _, _ -> action() }.show()
+        dialog.window?.setBackgroundDrawable(InsetDrawable(box(raised, 24), dp(20)))
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(muted)
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(if (danger) this.danger else accent)
+    }
+
+    /** Fills a page that has nothing to show. */
+    fun empty(resource: Int, message: String, buttons: List<View> = emptyList()) = LinearLayout(activity).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER
+        setPadding(dp(40), 0, dp(40), dp(24))
+        addView(ImageView(activity).apply {
+            setImageDrawable(icon(resource, accent))
+            background = box(high, 40)
+            setPadding(dp(24), dp(24), dp(24), dp(24))
+        }, LinearLayout.LayoutParams(dp(80), dp(80)))
+        addView(text(message, 16f, muted).apply { gravity = Gravity.CENTER; setLineSpacing(0f, 1.15f) },
+            LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(20); bottomMargin = dp(12) })
+        buttons.forEach { addView(it, LinearLayout.LayoutParams(dp(240), WRAP_CONTENT).apply { topMargin = dp(10) }) }
     }
 
     fun choice(label: String, chosen: Boolean, action: () -> Unit) = text(label, 14f, if (chosen) onAccent else ink, bold = chosen).apply {
         gravity = Gravity.CENTER
         minHeight = dp(44)
-        background = box(if (chosen) accent else raised, 10)
+        background = box(if (chosen) accent else high, 12)
         clipToOutline = true
         isSelected = chosen
         tappable(action)
     }
 
-    fun notice(message: String) = text(message, 13f, ink).apply {
-        setPadding(dp(14), dp(10), dp(14), dp(10))
-        background = box(notice, 10)
+    fun notice(message: String) = text(message, 14f, ink).apply {
+        setPadding(dp(16), dp(12), dp(16), dp(12))
+        background = box(raised, 12)
         elevation = dp(3).toFloat()
     }
 

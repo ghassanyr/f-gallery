@@ -1,7 +1,6 @@
 package app.fgallery
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.ClipData
 import android.content.Intent
 import android.os.Build
@@ -384,12 +383,11 @@ class MainActivity : Activity() {
         gallery.backup.turn(on)
         showStatus()
         val power = getSystemService(android.os.PowerManager::class.java)
-        if (on && !power.isIgnoringBatteryOptimizations(packageName)) AlertDialog.Builder(this).setTitle(R.string.battery_title).setMessage(R.string.battery_text)
-            .setNegativeButton(R.string.cancel, null).setPositiveButton(R.string.go_on) { _, _ ->
+        if (on && !power.isIgnoringBatteryOptimizations(packageName)) ui.dialog(getString(R.string.battery_title), getString(R.string.battery_text), getString(R.string.go_on)) {
                 @android.annotation.SuppressLint("BatteryLife")
                 val ask = Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, android.net.Uri.parse("package:$packageName"))
                 startActivity(ask)
-            }.show()
+            }
         return true
     }
 
@@ -538,11 +536,9 @@ class MainActivity : Activity() {
 
     private fun mayChangeFiles(): Boolean {
         if (gallery.files.allowed()) return true
-        AlertDialog.Builder(this).setTitle(R.string.files_title).setMessage(R.string.files_text)
-            .setNegativeButton(R.string.cancel, null)
-            .setPositiveButton(R.string.open_settings) { _, _ ->
-                startActivity(Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, android.net.Uri.parse("package:$packageName")))
-            }.show()
+        ui.dialog(getString(R.string.files_title), getString(R.string.files_text), getString(R.string.open_settings)) {
+            startActivity(Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, android.net.Uri.parse("package:$packageName")))
+        }
         return false
     }
 
@@ -559,8 +555,7 @@ class MainActivity : Activity() {
             }
         }
         val shared = if (page == Page.ALBUM) 0 else some.count { it.copies.size > 1 }
-        if (shared == 0) go() else AlertDialog.Builder(this).setMessage(getString(R.string.several_albums, count(shared)))
-            .setNegativeButton(R.string.cancel, null).setPositiveButton(R.string.delete) { _, _ -> go() }.show()
+        if (shared == 0) go() else ui.dialog(null, getString(R.string.several_albums, count(shared)), getString(R.string.delete), danger = true) { go() }
     }
 
     private val editing by lazy { Editing(applicationContext, gallery.files, originals) }
@@ -588,11 +583,10 @@ class MainActivity : Activity() {
 
     private fun erase(some: List<Photo>) {
         if (some.isEmpty() || !allowed(some)) return
-        AlertDialog.Builder(this).setMessage(getString(R.string.erase_question, count(some.size)))
-            .setNegativeButton(R.string.cancel, null).setPositiveButton(R.string.erase) { _, _ ->
-                currentGrid()?.deselect()
-                gallery.change({ erase(some.flatMap { p -> p.copies.map { it.path } }) })
-            }.show()
+        ui.dialog(null, getString(R.string.erase_question, count(some.size)), getString(R.string.erase), danger = true) {
+            currentGrid()?.deselect()
+            gallery.change({ erase(some.flatMap { p -> p.copies.map { it.path } }) })
+        }
     }
 
     private fun trashPage(): View {
@@ -602,7 +596,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(ui.surface)
             addView(header(getString(R.string.trash)) { go(Page.ALBUMS) }.apply {
-                addView(ui.flat(getString(R.string.empty_trash)) { erase(gallery.trashed) })
+                addView(ui.flat(getString(R.string.empty_trash), ui.danger) { erase(gallery.trashed) })
             })
             addView(ui.text("", 14f, ui.muted).apply { setPadding(ui.dp(16), 0, ui.dp(16), ui.dp(4)); trashText = this })
             addView(albumGrid, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
@@ -660,13 +654,12 @@ class MainActivity : Activity() {
 
     private fun newAlbum() {
         val name = ui.input(getString(R.string.album_name))
-        AlertDialog.Builder(this).setTitle(R.string.new_album)
-            .setView(FrameLayout(this).apply { setPadding(ui.dp(20), ui.dp(12), ui.dp(20), 0); addView(name) })
-            .setNegativeButton(R.string.cancel, null).setPositiveButton(R.string.create) { _, _ ->
-                val text = name.text.toString().trim()
-                if (text == "" || text.startsWith(".") || text.length > 80 || text.any { it in "/\\:*?\"<>|" || it < ' ' }) ui.toast(getString(R.string.bad_name))
-                else put("Pictures/$text")
-            }.show()
+        val content = FrameLayout(this).apply { setPadding(ui.dp(20), ui.dp(12), ui.dp(20), 0); addView(name) }
+        ui.dialog(getString(R.string.new_album), null, getString(R.string.create), content = content) {
+            val text = name.text.toString().trim()
+            if (text == "" || text.startsWith(".") || text.length > 80 || text.any { it in "/\\:*?\"<>|" || it < ' ' }) ui.toast(getString(R.string.bad_name))
+            else put("Pictures/$text")
+        }
         name.requestFocus()
     }
 
