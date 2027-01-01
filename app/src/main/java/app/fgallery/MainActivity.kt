@@ -509,6 +509,7 @@ class MainActivity : Activity() {
         val n = currentGrid()?.selection?.size ?: 0
         counter.text = getString(R.string.selected, n)
         actions.visibility = if (n > 0) View.VISIBLE else View.GONE
+        listOf(photosGrid, favouritesGrid).forEach { it.cover = if (n > 0) ui.dp(48) else 0 }     // elsewhere the bar only hides the title
         normalActions.forEach { it.visibility = if (page == Page.TRASH) View.GONE else View.VISIBLE }
         trashActions.forEach { it.visibility = if (page == Page.TRASH) View.VISIBLE else View.GONE }
         updateBack()

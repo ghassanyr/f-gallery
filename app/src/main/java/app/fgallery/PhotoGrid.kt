@@ -48,17 +48,34 @@ class PhotoGrid(context: Context, private val ui: Ui, private val thumbs: Thumbs
     var above = 0
         set(v) { if (field != v) { field = v; arrange() } }
 
+    /** How much of the top something else hides for now. The photos stay where they are, and the month moves below it. */
+    var cover = 0
+        set(v) { field = v; invalidate() }
+    private val roof get() = above + cover
+
+    /** Room for a title, which scrolls away with the photos. */
+    var lead = 0
+        set(v) { if (field != v) { field = v; arrange() } }
+
+    /** Told how far down this is, and how visible a title above the photos should be. */
+    var onMoved: ((Float, Float) -> Unit)? = null
+        set(v) { field = v; tell() }
+
     private var labels: List<String> = emptyList()
     private var counts = IntArray(0)
     private var plan = Plan(counts, 3, 1, 0, 0, 0)
     private var at = 0f
+        set(v) { field = v; tell() }
     private val gap = ui.dp(2)
     private val heading = ui.dp(52)
+    private val band = ui.dp(40)        // where the month stays while its photos pass below
 
     // While pinching, a second plan with other columns is faded in over the first.
     private var other: Plan? = null
+        set(v) { field = v; tell() }
     private var otherAt = 0f
     private var mix = 0f
+        set(v) { field = v; tell() }
     private var pivotX = 0f
     private var pivotY = 0f
     private var stretch = 1f
@@ -77,6 +94,13 @@ class PhotoGrid(context: Context, private val ui: Ui, private val thumbs: Thumbs
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         setShadowLayer(ui.dp(2).toFloat(), 0f, 0f, Color.argb(170, 0, 0, 0))
     }
+    private val number = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = 13 * ui.scaled
+        color = ui.muted
+        textAlign = Paint.Align.RIGHT
+    }
+    private val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val whole = RectF()
     private val phoneOnly = ui.icon(R.drawable.phone_only, Color.WHITE)
     private val tick = ui.icon(R.drawable.check, Color.WHITE)
     private val source = Rect()
@@ -89,6 +113,8 @@ class PhotoGrid(context: Context, private val ui: Ui, private val thumbs: Thumbs
     private val topEdge = EdgeEffect(context)
     private val bottomEdge = EdgeEffect(context)
     private var direction = 1
+
+    private fun tell() { onMoved?.invoke(at, if (other == null) 1f else max(0f, 1 - mix * 5)) }
 
     init { contentDescription = context.getString(R.string.tab_photos) }
 
@@ -108,7 +134,7 @@ class PhotoGrid(context: Context, private val ui: Ui, private val thumbs: Thumbs
 
     /** Shows these, and stays at the same photo if it is still there. */
     fun show(list: List<Photo>) {
-        val held = if (at > 0 && plan.count > 0) photos.getOrNull(plan.firstFrom(at + above + plan.tile / 2).coerceAtMost(photos.size - 1)) else null
+        val held = if (at > 0 && plan.count > 0) photos.getOrNull(plan.firstFrom(at + above + band + plan.tile / 2).coerceAtMost(photos.size - 1)) else null
         val offset = held?.let { plan.top(photos.indexOf(it)) - at } ?: 0f
         photos = list
         group()
@@ -142,21 +168,23 @@ class PhotoGrid(context: Context, private val ui: Ui, private val thumbs: Thumbs
         counts = sizes.toIntArray()
     }
 
-    private fun make(columns: Int) = Plan(counts, columns, max(width, 1), gap, heading, above)
+    private fun make(columns: Int) = Plan(counts, columns, max(width, 1), gap, heading, above + lead)
     private fun rebuild() { plan = make(store.columns) }
     private fun limit(p: Plan) = max(0f, p.height + ui.dp(12) - height)
 
     private fun arrange() {
-        val top = if (plan.count > 0 && at > 0) plan.firstFrom(at).coerceAtMost(plan.count - 1) else 0
+        val top = if (plan.count > 0 && at > 0) plan.firstFrom(at + above + band).coerceAtMost(plan.count - 1) else 0
         rebuild()
-        at = (if (top > 0) plan.top(top) else at).coerceIn(0f, limit(plan))
+        at = (if (top > 0) plan.top(top) - above - band else at).coerceIn(0f, limit(plan))
         invalidate()
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         topEdge.setSize(w, h)
         bottomEdge.setSize(w, h)
-        arrange()
+        if (w != oldw) return arrange()
+        at = at.coerceIn(0f, limit(plan))
+        invalidate()
     }
 
     fun toTop() {
@@ -172,7 +200,7 @@ class PhotoGrid(context: Context, private val ui: Ui, private val thumbs: Thumbs
         val i = photos.indexOfFirst { it.key == key }
         if (i < 0 || width == 0) return null
         val top = plan.top(i)
-        if (top - at < above) at = top - above
+        if (top - at < roof + band) at = top - roof - band
         if (top + plan.tile - at > height) at = top + plan.tile - height
         at = at.coerceIn(0f, limit(plan))
         invalidate()
@@ -193,11 +221,42 @@ class PhotoGrid(context: Context, private val ui: Ui, private val thumbs: Thumbs
         }
         ask()
         drawEdges(canvas)
-        if (above > 0) {
-            fill.color = ui.surface and 0xFFFFFF or (0xD0 shl 24)
-            canvas.drawRect(0f, 0f, width.toFloat(), above.toFloat(), fill)
-        }
+        if (o != null && mix > .5f) drawBand(canvas, o, otherAt) else drawBand(canvas, plan, at)
         drawHandle(canvas)
+    }
+
+    /** The height of the text of a month that stays at the top. */
+    private val rest get() = roof + ui.dp(27).toFloat()
+    private fun baseline(p: Plan, g: Int, scroll: Float) = p.topOf(g) - scroll + heading - ui.dp(15)
+
+    /** The month that stays at the top, or -1 if the first one is still on its way there. */
+    private fun staying(p: Plan, scroll: Float): Int {
+        if (p.count == 0) return -1
+        val g = p.groupAt(scroll + rest - heading + ui.dp(15))
+        return if (baseline(p, g, scroll) < rest) g else -1
+    }
+
+    private fun drawBand(canvas: Canvas, p: Plan, scroll: Float) {
+        val g = staying(p, scroll)
+        val bottom = (if (g < 0) above else roof + band).toFloat()
+        if (bottom == 0f) return
+        fill.color = ui.surface
+        canvas.drawRect(0f, 0f, width.toFloat(), bottom, fill)
+        if (g < 0) return
+        canvas.save()
+        canvas.clipRect(0f, roof.toFloat(), width.toFloat(), height.toFloat())
+        // The next month pushes this one away.
+        val next = if (g + 1 < counts.size) baseline(p, g + 1, scroll) else Float.MAX_VALUE
+        drawMonth(canvas, g, min(rest, next - band), 255)
+        if (next < bottom + ui.dp(20)) drawMonth(canvas, g + 1, next, 255)
+        canvas.restore()
+    }
+
+    private fun drawMonth(canvas: Canvas, g: Int, y: Float, alpha: Int) {
+        title.alpha = alpha
+        number.alpha = alpha
+        canvas.drawText(labels[g], ui.dp(14).toFloat(), y, title)
+        canvas.drawText("%,d".format(counts[g]), (width - ui.dp(14)).toFloat(), y, number)
     }
 
     private fun layer(canvas: Canvas, p: Plan, scroll: Float, scale: Float, alpha: Int) {
@@ -209,8 +268,7 @@ class PhotoGrid(context: Context, private val ui: Ui, private val thumbs: Thumbs
         for (g in p.groupAt(y0)..p.groupAt(y1)) {
             val y = p.topOf(g) - scroll
             if (y < height / scale + pivotY && y + heading > y0 - scroll) {
-                title.alpha = alpha
-                canvas.drawText(labels[g], ui.dp(14).toFloat(), y + heading - ui.dp(15), title)
+                drawMonth(canvas, g, y + heading - ui.dp(15), alpha)
             }
         }
         var i = p.firstFrom(y0)
@@ -236,11 +294,12 @@ class PhotoGrid(context: Context, private val ui: Ui, private val thumbs: Thumbs
         visible += p
         if (p.key == hole) return
         val chosen = p.key in selection
+        whole.set(target)
         if (chosen) target.inset(target.width() * .08f, target.width() * .08f)
         val pic = thumbs.get(p, columns >= SMALL_FROM)
         val age = if (pic == null) 0 else SystemClock.uptimeMillis() - pic.at
         if (pic == null || age < FADE) {
-            fill.color = p.color or (0xFF shl 24)
+            fill.color = blank(p, ui)
             fill.alpha = alpha
             canvas.drawRect(target, fill)
         }
@@ -264,18 +323,30 @@ class PhotoGrid(context: Context, private val ui: Ui, private val thumbs: Thumbs
                 phoneOnly.draw(canvas)
             }
         }
-        if (selection.isNotEmpty()) {
-            val r = ui.dp(10).toFloat()
-            val x = target.left + r + ui.dp(5)
-            val y = target.top + r + ui.dp(5)
-            fill.color = if (chosen) ui.accent else Color.argb(90, 0, 0, 0)
+        if (chosen) {
+            val round = ui.dp(if (columns < SMALL_FROM) 10 else 5).toFloat()
+            // Covering the corners is cheaper than cutting them off each picture.
+            fill.color = ui.surface
+            canvas.drawDoubleRoundRect(whole, 0f, 0f, target, round, round, fill)
+            outline.clearShadowLayer()
+            outline.color = ui.accent
+            outline.strokeWidth = ui.dp(if (columns < SMALL_FROM) 3 else 2).toFloat()
+            canvas.drawRoundRect(target, round, round, outline)
+            val r = min(ui.dp(12).toFloat(), target.width() * .22f)
+            val x = target.left + r + r / 3
+            val y = target.top + r + r / 3
+            fill.color = ui.accent
             canvas.drawCircle(x, y, r, fill)
-            if (chosen) {
-                val s = ui.dp(7)
-                tick.setBounds((x - s).toInt(), (y - s).toInt(), (x + s).toInt(), (y + s).toInt())
-                tick.setTint(ui.onAccent)
-                tick.draw(canvas)
-            }
+            val s = r * .72f
+            tick.setBounds((x - s).toInt(), (y - s).toInt(), (x + s).toInt(), (y + s).toInt())
+            tick.setTint(ui.onAccent)
+            tick.draw(canvas)
+        } else if (selection.isNotEmpty() && columns < SMALL_FROM) {
+            val r = ui.dp(9).toFloat()
+            outline.color = Color.WHITE
+            outline.strokeWidth = ui.dp(2).toFloat()
+            outline.setShadowLayer(ui.dp(2).toFloat(), 0f, 0f, Color.argb(150, 0, 0, 0))
+            canvas.drawCircle(target.left + r + ui.dp(7), target.top + r + ui.dp(7), r, outline)
         }
     }
 
@@ -312,7 +383,8 @@ class PhotoGrid(context: Context, private val ui: Ui, private val thumbs: Thumbs
     private var label = ""
 
     private fun long() = limit(plan) > height * 2
-    private fun handleY() = above + ui.dp(32) + at / max(1f, limit(plan)) * (height - above - ui.dp(64))
+    private fun handleTop() = roof + band + ui.dp(32)
+    private fun handleY() = handleTop() + at / max(1f, limit(plan)) * (height - handleTop() - ui.dp(32))
 
     private fun drawHandle(canvas: Canvas) {
         if (!long() || other != null) return
@@ -342,8 +414,8 @@ class PhotoGrid(context: Context, private val ui: Ui, private val thumbs: Thumbs
     }
 
     private fun scrub(y: Float) {
-        at = ((y - above - ui.dp(32)) / (height - above - ui.dp(64))).coerceIn(0f, 1f) * limit(plan)
-        val now = labels[plan.groupAt(at + above + 1)]
+        at = ((y - handleTop()) / (height - handleTop() - ui.dp(32))).coerceIn(0f, 1f) * limit(plan)
+        val now = labels[max(0, staying(plan, at))]
         if (now != label) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         label = now
         moved = SystemClock.uptimeMillis()
@@ -443,10 +515,10 @@ class PhotoGrid(context: Context, private val ui: Ui, private val thumbs: Thumbs
         }
 
         override fun onSingleTapUp(e: MotionEvent): Boolean {
-            val i = plan.indexAt(e.x, at + e.y)
+            val i = tileAt(e)
             if (stopped) return true   // the tap only stopped the movement
             if (i < 0) {
-                if (selection.isNotEmpty()) toggleMonth(at + e.y)
+                if (selection.isNotEmpty()) toggleMonth(monthAt(e.y))
                 return true
             }
             if (selection.isEmpty()) onOpen?.invoke(i) else toggle(i)
@@ -455,7 +527,7 @@ class PhotoGrid(context: Context, private val ui: Ui, private val thumbs: Thumbs
         }
 
         override fun onLongPress(e: MotionEvent) {
-            val i = plan.indexAt(e.x, at + e.y)
+            val i = tileAt(e)
             if (i < 0 || scales.isInProgress) return
             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
             toggle(i)
@@ -465,6 +537,20 @@ class PhotoGrid(context: Context, private val ui: Ui, private val thumbs: Thumbs
     private var stopped = false
     private var pinched = false
 
+    private fun inBand(y: Float) = y < roof + band && staying(plan, at) >= 0
+    private fun tileAt(e: MotionEvent) = if (inBand(e.y)) -1 else plan.indexAt(e.x, at + e.y)
+
+    /** The month whose heading is at this height of the screen, or -1. */
+    private fun monthAt(y: Float): Int {
+        if (plan.count == 0) return -1
+        if (inBand(y)) {
+            val g = staying(plan, at)
+            return if (g + 1 < counts.size && y > baseline(plan, g + 1, at) - ui.dp(22)) g + 1 else g
+        }
+        val g = plan.groupAt(at + y)
+        return if (at + y in plan.topOf(g)..plan.topOf(g) + heading) g else -1
+    }
+
     private fun toggle(i: Int) {
         val p = photos[i]
         if (selection.remove(p.key) == null) selection[p.key] = p
@@ -473,10 +559,8 @@ class PhotoGrid(context: Context, private val ui: Ui, private val thumbs: Thumbs
     }
 
     /** A tap on a heading while selecting takes the whole month, or leaves it out. */
-    private fun toggleMonth(y: Float) {
-        if (plan.count == 0) return
-        val g = plan.groupAt(y)
-        if (y < plan.topOf(g) || y > plan.topOf(g) + heading) return
+    private fun toggleMonth(g: Int) {
+        if (g < 0) return
         val month = photos.subList(plan.startOf(g), plan.startOf(g) + counts[g])
         if (month.all { it.key in selection }) month.forEach { selection.remove(it.key) } else month.forEach { selection[it.key] = it }
         performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
@@ -560,6 +644,9 @@ class PhotoGrid(context: Context, private val ui: Ui, private val thumbs: Thumbs
             val s = Math.round(seconds)
             return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
         }
+
+        /** What stands in for a picture that is not there yet: its average colour, or a quiet one if that is unknown. */
+        fun blank(p: Photo, ui: Ui) = if (p.color == 0x808080) ui.high else p.color or (0xFF shl 24)
 
         /** The middle part of a picture that fills the target without distortion. */
         fun crop(b: Bitmap, target: RectF, out: Rect) {

@@ -137,7 +137,7 @@ class Albums(private val activity: Activity, private val ui: Ui, private val thu
         override fun onDraw(canvas: Canvas) {
             val photo = album?.photos?.firstOrNull() ?: return
             canvas.clipPath(corners)
-            canvas.drawColor(photo.color or (0xFF shl 24))
+            canvas.drawColor(PhotoGrid.blank(photo, ui))
             val pic = thumbs.get(photo) ?: return ask()
             PhotoGrid.crop(pic.bitmap, area, source)
             canvas.drawBitmap(pic.bitmap, source, area, paint)
