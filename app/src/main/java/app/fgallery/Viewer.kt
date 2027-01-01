@@ -217,7 +217,7 @@ class Viewer(private val activity: Activity, private val ui: Ui, private val gal
             val photo = photos.getOrNull(i) ?: continue
             if (pages[i]?.let { it.problem == null } == true) continue   // one that failed gets another try
             // On mobile data only the photo that is looked at is fetched.
-            if (i != index && photo.local == null && !gallery.unmetered() && originals.cached(photo) == null) continue
+            if (i != index && photo.local == null && !gallery.onWifi() && originals.cached(photo) == null) continue
             val page = Page(photo)
             pages[i] = page
             if (!photo.video) read(page, full = false)
@@ -294,7 +294,7 @@ class Viewer(private val activity: Activity, private val ui: Ui, private val gal
         val p = current ?: return
         if (!p.video) return
         val uri = originals.uri(p)
-        val free = uri != null || gallery.unmetered()
+        val free = uri != null || gallery.onWifi()
         player.prepare(uri, p.remote?.path?.takeIf { uri == null }, p.seconds,
             if (free) activity.getString(R.string.play) else activity.getString(R.string.play_size, ui.size(p.first.size)), gallery.store)
         placePlayer()

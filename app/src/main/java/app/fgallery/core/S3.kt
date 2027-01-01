@@ -59,6 +59,11 @@ class S3(endpoint: String, private val bucket: String, private val access: Strin
         }
     }
 
+    /** One small request that fails if the address, the bucket or the key is wrong. */
+    fun check() {
+        page("", null)
+    }
+
     /** The files directly in one folder. */
     fun list(folder: String): List<Found> {
         val all = ArrayList<Found>()

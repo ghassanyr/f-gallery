@@ -45,6 +45,18 @@
     <string name="status_wifi">Waiting for Wi-Fi.</string>
     <string name="status_wifi_first">Waiting for Wi-Fi to load your library (about 150 MB).</string>
     <string name="use_mobile">Use mobile data</string>
+    <string name="test">Test connection</string>
+    <string name="testing">Testing…</string>
+    <string name="test_ok">It works: the bucket and its thumbnails were found.</string>
+    <string name="test_no_index">It works, but this bucket has no thumbnails from the PC script yet.</string>
+    <string name="test_failed">It does not work: %1$s</string>
+    <string name="no_bucket">There is no bucket with this name.</string>
+    <string name="no_answer">The server does not answer.</string>
+    <string name="missing_title">Not backed up</string>
+    <string name="missing_show">Show what is not backed up</string>
+    <string name="missing_fresh">Not in the bucket: %1$s</string>
+    <string name="missing_moved">In the bucket under another folder, with the same name and size: %1$s</string>
+    <string name="missing_changed">Changed on the phone after the upload: %1$s</string>
     <string name="denied">The access key was refused.</string>
     <string name="offline">No connection.</string>
 

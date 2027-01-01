@@ -24,6 +24,7 @@ import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import app.fgallery.core.Album
 import app.fgallery.core.Photo
+import app.fgallery.core.S3
 import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
@@ -46,13 +47,14 @@ class MainActivity : Activity() {
     private val favouritesGrid by lazy { grid() }
     private val albums by lazy { Albums(this, ui, gallery.thumbs, ::openSettings, ::openAlbum) }
 
-    private enum class Page { PHOTOS, ALBUMS, FAVOURITES, ALBUM, SETTINGS }
+    private enum class Page { PHOTOS, ALBUMS, FAVOURITES, ALBUM, SETTINGS, MISSING }
     private var page = Page.PHOTOS
     private var album: String? = null
     private var albumList: List<Album> = emptyList()
     private var topInset = 0
     private var backCallback: OnBackInvokedCallback? = null
     private var statusText: android.widget.TextView? = null
+    private var missingButton: View? = null
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -126,7 +128,7 @@ class MainActivity : Activity() {
     private fun currentGrid() = when (page) {
         Page.PHOTOS -> photosGrid
         Page.FAVOURITES -> favouritesGrid
-        Page.ALBUM -> albumGrid
+        Page.ALBUM, Page.MISSING -> albumGrid
         else -> null
     }
 
@@ -134,7 +136,7 @@ class MainActivity : Activity() {
         photosGrid.above = topInset
         favouritesGrid.above = topInset
         if (page == Page.ALBUMS) albums.setPadding(0, topInset, 0, 0)
-        if (page == Page.ALBUM || page == Page.SETTINGS) body.getChildAt(0)?.setPadding(0, topInset, 0, 0)
+        if (page == Page.ALBUM || page == Page.SETTINGS || page == Page.MISSING) body.getChildAt(0)?.setPadding(0, topInset, 0, 0)
     }
 
     override fun onStart() {
@@ -165,8 +167,10 @@ class MainActivity : Activity() {
         photosGrid.show(if (hidden.isEmpty()) all else all.filter { p -> p.copies.any { it.album !in hidden } })
         if (page == Page.ALBUMS) albums.show(albumList)
         if (page == Page.FAVOURITES) favouritesGrid.show(all.filter { it in store.favourites })
+        if (page == Page.MISSING) showMissing()
         if (page == Page.ALBUM) albumList.find { it.path == album }?.let { albumGrid.show(it.photos) } ?: go(Page.ALBUMS)
         currentGrid()?.let { viewer.update(it.photos) }
+        showStatus()
         showNotice()
     }
 
@@ -184,6 +188,7 @@ class MainActivity : Activity() {
             Page.ALBUMS -> albums
             Page.ALBUM -> albumPage()
             Page.SETTINGS -> settingsPage()
+            Page.MISSING -> missingPage()
         }, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         applyInset()
         val all = gallery.photos
@@ -235,13 +240,32 @@ class MainActivity : Activity() {
         }
     }
 
+    /** What is only on the phone, and why. */
+    private fun missingPage(): View {
+        (albumGrid.parent as? android.view.ViewGroup)?.removeView(albumGrid)
+        albumGrid.show(emptyList())
+        showMissing()
+        val m = gallery.missing
+        val lines = listOf(R.string.missing_fresh to m.fresh, R.string.missing_moved to m.moved, R.string.missing_changed to m.changed)
+            .filter { it.second.isNotEmpty() }.joinToString("\n") { (text, some) -> getString(text, "%,d".format(some.size)) }
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(ui.surface)
+            addView(header(getString(R.string.missing_title)) { go(Page.SETTINGS) })
+            addView(ui.text(lines, 14f, ui.muted).apply { setPadding(ui.dp(16), 0, ui.dp(16), ui.dp(4)) })
+            addView(albumGrid, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        }
+    }
+
+    private fun showMissing() = albumGrid.show(gallery.missing.all.sortedByDescending { it.taken })
+
     private fun showNotice() {
         notice.removeAllViews()
         val s = gallery.status
         val empty = currentGrid()?.photos?.isEmpty() == true
         val first = store.synced == 0L
         val message = when {
-            page == Page.SETTINGS || page == Page.ALBUM -> null
+            page == Page.SETTINGS || page == Page.ALBUM || page == Page.MISSING -> null
             gallery.photos == null -> null
             s.step == Gallery.Step.PACKS || s.step == Gallery.Step.MAKING -> describe(s)
             s.step == Gallery.Step.WIFI && first -> getString(R.string.status_wifi_first)
@@ -274,11 +298,16 @@ class MainActivity : Activity() {
         Gallery.Step.FAILED -> getString(R.string.status_failed, s.problem)
         Gallery.Step.WIFI -> getString(R.string.status_wifi)
         Gallery.Step.OK -> getString(R.string.status_ok, DateUtils.formatDateTime(this, store.synced, DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_SHOW_DATE),
-            "%,d".format(gallery.photos?.size ?: 0), "%,d".format(gallery.photos?.count { it.remote == null } ?: 0))
+            "%,d".format(gallery.photos?.size ?: 0), "%,d".format(gallery.missing.all.size))
+    }
+
+    private fun showStatus() {
+        statusText?.text = describe(gallery.status)
+        missingButton?.visibility = if (gallery.missing.all.isNotEmpty() && store.synced != 0L) View.VISIBLE else View.GONE
     }
 
     private fun statusChanged() {
-        statusText?.text = describe(gallery.status)
+        showStatus()
         showNotice()
     }
 
@@ -309,21 +338,36 @@ class MainActivity : Activity() {
             addView(ui.text(getString(R.string.sync_title), 16f, ui.ink, bold = true))
             addView(status, ui.spaced(4))
             addView(ui.button(getString(R.string.sync_now)) { gallery.sync() }, ui.spaced(10))
+            addView(ui.button(getString(R.string.missing_show)) { go(Page.MISSING) }.also { missingButton = it }, ui.spaced(8))
             addView(ui.text(getString(R.string.cache_title), 16f, ui.ink, bold = true), ui.spaced(28))
             addView(kept, ui.spaced(4))
             addView(sizes, ui.spaced(10))
             addView(ui.text(getString(R.string.bucket_title), 16f, ui.ink, bold = true), ui.spaced(28))
             addView(ui.text(getString(R.string.bucket_hint), 14f, ui.muted), ui.spaced(4))
             listOf(address, bucket, access, secret).forEach { addView(it, ui.spaced(10)) }
+            fun read(e: android.widget.EditText) = e.text.toString().trim()
+            fun complete() = (listOf(address, bucket, access).none { read(it) == "" } && (read(secret) != "" || saved)).also { if (!it) ui.toast(getString(R.string.fill_all)) }
+            val result = ui.text("", 14f, ui.ink).apply { visibility = View.GONE }
+            addView(ui.button(getString(R.string.test)) {
+                if (!complete()) return@button
+                hideKeyboard()
+                result.visibility = View.VISIBLE
+                result.text = getString(R.string.testing)
+                gallery.test(S3(read(address), read(bucket), read(access), read(secret).ifEmpty { store.secret })) {
+                    result.text = it
+                    result.post { result.requestRectangleOnScreen(android.graphics.Rect(0, 0, result.width, result.height + ui.dp(16))) }
+                }
+            }, ui.spaced(14))
+            addView(result, ui.spaced(8))
             addView(ui.button(getString(R.string.save_connect)) {
-                fun read(e: android.widget.EditText) = e.text.toString().trim()
-                if (listOf(address, bucket, access).any { read(it) == "" } || read(secret) == "" && !saved) return@button ui.toast(getString(R.string.fill_all))
+                if (!complete()) return@button
                 store.connect(read(address), read(bucket), read(access), read(secret).ifEmpty { null })
                 hideKeyboard()
                 gallery.sync()
                 go(Page.PHOTOS)
-            }, ui.spaced(14))
+            }, ui.spaced(8))
         }
+        showStatus()
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(ui.surface)
@@ -383,6 +427,7 @@ class MainActivity : Activity() {
         when {
             viewer.open -> viewer.close()
             currentGrid()?.selection?.isNotEmpty() == true -> currentGrid()!!.deselect()
+            page == Page.MISSING -> go(Page.SETTINGS)
             page == Page.ALBUM || page == Page.SETTINGS -> go(Page.ALBUMS)
             page != Page.PHOTOS -> go(Page.PHOTOS)
             else -> return false

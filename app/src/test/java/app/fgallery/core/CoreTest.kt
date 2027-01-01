@@ -42,6 +42,15 @@ class CoreTest {
         assertNull(p.remote)
     }
 
+    @Test fun explainsWhatIsNotBackedUp() {
+        val remotes = listOf(remote("DCIM/a.jpg"), remote("DCIM/b.jpg"), remote("Old/c.jpg"))
+        val m = Library.missing(Library.merge(listOf(local("DCIM/a.jpg"), local("DCIM/b.jpg", size = 11), local("New/c.jpg"), local("DCIM/d.jpg")), remotes), remotes)
+        fun names(some: List<Photo>) = some.map { it.first.path }
+        assertEquals(listOf("DCIM/d.jpg"), names(m.fresh))
+        assertEquals(listOf("DCIM/b.jpg"), names(m.changed))
+        assertEquals(listOf("New/c.jpg"), names(m.moved))
+    }
+
     @Test fun equalContentIsShownOnceWithAllAlbums() {
         val p = Library.merge(emptyList(), listOf(remote("A/1.jpg", etag = "x"), remote("B/2.jpg", etag = "x"), remote("B/3.jpg", size = 9, etag = "x")))
         assertEquals(2, p.size)

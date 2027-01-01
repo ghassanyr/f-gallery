@@ -52,6 +52,8 @@ class Gallery private constructor(private val app: Context) {
     /** Null while loading. Read and written on the main thread, like the two below. */
     var photos: List<Photo>? = null
         private set
+    var missing = Library.Missing(emptyList(), emptyList(), emptyList())
+        private set
     var status = Status(if (store.synced == 0L) Step.NEVER else Step.OK)
         private set
     var onChange: (() -> Unit)? = null
@@ -70,7 +72,7 @@ class Gallery private constructor(private val app: Context) {
         })
         connectivity.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
             override fun onCapabilitiesChanged(n: Network, c: NetworkCapabilities) {
-                if (c.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)) main.post { if (status.step == Step.WIFI) sync() }
+                if (isFree(c)) main.post { if (status.step == Step.WIFI) sync() }
             }
         })
     }
@@ -80,16 +82,33 @@ class Gallery private constructor(private val app: Context) {
     fun mayRead() = (if (Build.VERSION.SDK_INT >= 33) listOf("android.permission.READ_MEDIA_IMAGES", "android.permission.READ_MEDIA_VISUAL_USER_SELECTED")
     else listOf("android.permission.READ_EXTERNAL_STORAGE")).any { app.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
 
-    fun unmetered() = connectivity.getNetworkCapabilities(connectivity.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true
+    /** Wi-Fi counts even when Android calls it metered, as it does for every connection through a VPN. */
+    private fun isFree(c: NetworkCapabilities) = c.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) ||
+        c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || c.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+
+    fun onWifi() = connectivity.getNetworkCapabilities(connectivity.activeNetwork)?.let(::isFree) == true
+
+    /** Tries a connection without saving it. Answers on the main thread with a text for the user. */
+    fun test(s3: S3, answer: (String) -> Unit) {
+        kotlin.concurrent.thread {  // not behind a sync that may be running
+            val text = runCatching {
+                s3.check()
+                app.getString(if (s3.find("$HOME/", "index.json.gz") != null) R.string.test_ok else R.string.test_no_index)
+            }.getOrElse { app.getString(R.string.test_failed, explain(it)) }
+            main.post { answer(text) }
+        }
+    }
 
     /** Reads the phone again and merges it with the last known bucket. */
     fun refresh() = disk.execute {
         val begun = System.nanoTime()
         val known = remotes ?: store.loadBucket().also { remotes = it }
         val merged = Library.merge(if (mayRead()) readPhone() else emptyList(), known)
+        val gaps = Library.missing(merged, known)
         Log.i("fgallery", "merged ${merged.size} in ${(System.nanoTime() - begun) / 1_000_000} ms")
         main.post {
             photos = merged
+            missing = gaps
             thumbs.retry()
             onChange?.invoke()
         }
@@ -131,7 +150,7 @@ class Gallery private constructor(private val app: Context) {
 
     fun sync() {
         if (syncing || store.s3() == null) return
-        if (!unmetered() && !mobileAllowed) return tell(Status(Step.WIFI))
+        if (!onWifi() && !mobileAllowed) return tell(Status(Step.WIFI))
         syncing = true
         tell(Status(Step.LISTING))
         network.execute {
@@ -151,6 +170,8 @@ class Gallery private constructor(private val app: Context) {
 
     fun explain(e: Throwable) = when {
         e is S3.Failed && e.status == 403 -> app.getString(R.string.denied)
+        e is S3.Failed && e.status == 404 -> app.getString(R.string.no_bucket)
+        e is java.net.SocketTimeoutException -> app.getString(R.string.no_answer)
         e is java.net.UnknownHostException || e is java.net.ConnectException -> app.getString(R.string.offline)
         else -> e.message ?: e.javaClass.simpleName
     }
@@ -300,7 +321,7 @@ class Gallery private constructor(private val app: Context) {
         some.forEach { store.favourites.set(it, on) }
         store.saveFavourites()
         onChange?.invoke()
-        if (!syncing && (unmetered() || mobileAllowed)) network.execute {
+        if (!syncing && (onWifi() || mobileAllowed)) network.execute {
             runCatching { store.s3()?.let(::syncFavourites) }.onFailure { Log.w("fgallery", "favourites are sent later", it) }
         }
     }

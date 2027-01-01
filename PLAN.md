@@ -42,7 +42,7 @@ Rules:
 | Albums | The folders themselves. Each has a switch for "show in Photos" |
 | Deleting | Removes from phone and bucket, through a trash that is emptied after 30 days |
 | Uploading | Zimly keeps uploading at first. The app takes over in the last phase. rclone may always be used |
-| Mobile data | Photos open normally. Videos show their size and wait for a tap. Sync and uploads wait for Wi-Fi |
+| Mobile data | Photos open normally. Videos show their size and wait for a tap. Sync and uploads wait for Wi-Fi, which counts even when Android calls it metered (a VPN does that) |
 | Version 1 | Timeline, full screen with zoom, video, share, albums, favourites, move and copy, trash, crop and rotate |
 
 ## What is in the bucket (listed 1 January 2027)
@@ -147,7 +147,8 @@ Status on 1 January 2027: done. The first full run took 19 minutes.
 ### 3. Viewer
 
 Status on 1 January 2027: built and tested on an Android 16 emulator with a made-up library of 8,000 photos. The app
-file is 0.2 MB and uses no libraries. Still open: the real phone and the real bucket.
+file is 0.2 MB and uses no libraries. On the real phone it read the real bucket: 7,937 different photos and videos there,
+the same number that a count on the PC gives. Still open: smoothness and video on the real phone.
 
 - Build with `.\build-apk.cmd`, install with `adb install -r f-gallery.apk` or by opening the file on the phone.
 - Until phase 4 it asks only for permission to read photos and videos, not for all files.

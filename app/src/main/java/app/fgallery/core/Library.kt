@@ -90,6 +90,24 @@ object Library {
         return Photo(key, copies, taken, named == null, about)
     }
 
+    /** Why photos are not backed up: [moved] ones have a twin with the same name and size in another folder of the bucket. */
+    class Missing(val fresh: List<Photo>, val changed: List<Photo>, val moved: List<Photo>) {
+        val all get() = fresh + changed + moved
+    }
+
+    fun missing(photos: List<Photo>, remotes: List<Remote>): Missing {
+        val paths = remotes.mapTo(HashSet()) { it.path }
+        val twins = remotes.mapTo(HashSet()) { pathKey(it.path.substringAfterLast('/'), it.size) }
+        val groups = photos.filter { it.remote == null }.groupBy { p ->
+            when {
+                p.copies.any { it.path in paths } -> 1
+                p.copies.any { pathKey(it.name, it.size) in twins } -> 2
+                else -> 0
+            }
+        }
+        return Missing(groups[0].orEmpty(), groups[1].orEmpty(), groups[2].orEmpty())
+    }
+
     /** Joins the list of the bucket with what is known about the contents. */
     class Index private constructor(private val contents: Map<String, About>, private val paths: Map<String, About>) {
         fun find(path: String, size: Long, etag: String) = contents[contentKey(etag, size)] ?: paths[pathKey(path, size)]
