@@ -45,6 +45,11 @@ class MainActivity : Activity() {
     private lateinit var editor: Editor
     private lateinit var counter: android.widget.TextView
     private lateinit var notice: LinearLayout
+    private lateinit var blank: FrameLayout     // says why a page is empty
+    private var blankText: String? = null
+    private lateinit var strip: LinearLayout    // progress, above the tabs
+    private lateinit var stripText: android.widget.TextView
+    private lateinit var stripBar: View
     private val photosGrid by lazy { grid() }
     private val albumGrid by lazy { grid() }
     private val favouritesGrid by lazy { grid() }
@@ -84,6 +89,19 @@ class MainActivity : Activity() {
             setBackgroundColor(ui.raised)
             tabs.forEach { addView(it, LinearLayout.LayoutParams(0, ui.dp(BAR), 1f)) }
         }
+        blank = FrameLayout(this).apply { visibility = View.GONE }
+        stripText = ui.text("", 12f, ui.muted).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(ui.dp(14), 0, ui.dp(14), 0) }
+        stripBar = View(this).apply { setBackgroundColor(ui.accent); pivotX = 0f }
+        strip = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(ui.raised)
+            visibility = View.GONE
+            addView(FrameLayout(this@MainActivity).apply {
+                setBackgroundColor(ui.high)
+                addView(stripBar, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            }, LinearLayout.LayoutParams(MATCH_PARENT, ui.dp(3)))
+            addView(stripText, LinearLayout.LayoutParams(MATCH_PARENT, ui.dp(STRIP - 3)))
+        }
         notice = LinearLayout(this).apply { gravity = Gravity.CENTER; visibility = View.GONE }
         counter = ui.text("", 16f, ui.ink, bold = true)
         actions = ui.row().apply {
@@ -122,8 +140,10 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             addView(FrameLayout(this@MainActivity).apply {
                 addView(body, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+                addView(blank, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
                 addView(actions, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.TOP))
             }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+            addView(strip)
             addView(bar)
         }
         val root = FrameLayout(this).apply {
@@ -195,6 +215,7 @@ class MainActivity : Activity() {
         for (p in listOf(photosPage, favouritesPage)) p.getChildAt(1).run { layoutParams = (layoutParams as FrameLayout.LayoutParams).apply { topMargin = topInset } }
         // Another tab would give up the choice of an album.
         bar.visibility = if (typing || page == Page.PICK) View.GONE else View.VISIBLE
+        showStrip()
         if (page == Page.PICK) picker?.below = if (typing) 0 else bottomInset
         if (page in listOf(Page.ALBUM, Page.SETTINGS, Page.MISSING, Page.TRASH, Page.PICK)) body.getChildAt(0)?.setPadding(0, topInset, 0, 0)
     }
@@ -327,12 +348,62 @@ class MainActivity : Activity() {
     private fun showMissing() = albumGrid.show(gallery.missing.all.sortedByDescending { it.taken })
 
     private fun placeNotice() {
-        val room = bottomInset + ui.dp(if (viewer.open) 64 else BAR + 14)
-        notice.layoutParams = (notice.layoutParams as FrameLayout.LayoutParams).apply { setMargins(ui.dp(14), 0, ui.dp(14), room) }
-        if (::bar.isInitialized) showNotice()
+        if (!::bar.isInitialized) return
+        showNotice()
+        val room = bottomInset + ui.dp(if (viewer.open) 64 else BAR + 14 + if (strip.visibility == View.VISIBLE) STRIP else 0)
+        val p = notice.layoutParams as FrameLayout.LayoutParams
+        if (p.bottomMargin != room || p.leftMargin == 0) notice.layoutParams = p.apply { setMargins(ui.dp(14), 0, ui.dp(14), room) }
+    }
+
+    /** Progress gets a place of its own, so that it never covers photos. */
+    private fun showStrip() {
+        val s = gallery.status
+        val on = page != Page.PICK && !typing && (s.step == Gallery.Step.PACKS || s.step == Gallery.Step.MAKING)
+        if (on) {
+            stripText.text = describe(s)
+            stripBar.scaleX = s.done / maxOf(1, s.total).toFloat()
+        }
+        val visible = if (on) View.VISIBLE else View.GONE
+        if (strip.visibility != visible) {
+            strip.visibility = visible
+            placeNotice()
+        }
+    }
+
+    /** What a page says when it has nothing to show. */
+    private fun showBlank() {
+        val s = gallery.status
+        val first = store.synced == 0L
+        val nothing = if (page == Page.ALBUMS) albumList.isEmpty() else currentGrid()?.photos?.isEmpty() == true
+        var icon = R.drawable.photos
+        val buttons = ArrayList<Pair<Int, () -> Unit>>()
+        val message = when {
+            !nothing || gallery.photos == null -> null
+            page == Page.TRASH -> { icon = R.drawable.delete; getString(R.string.trash_empty) }
+            page == Page.FAVOURITES -> { icon = R.drawable.heart; getString(R.string.empty_favourites) }
+            page != Page.PHOTOS && page != Page.ALBUMS -> null
+            s.step == Gallery.Step.LISTING || s.step == Gallery.Step.INDEX -> describe(s)
+            s.step == Gallery.Step.PACKS || s.step == Gallery.Step.MAKING -> getString(R.string.empty_photos)
+            s.step == Gallery.Step.WIFI && first -> { buttons += R.string.use_mobile to { gallery.allowMobile() }; getString(R.string.status_wifi_first) }
+            s.step == Gallery.Step.FAILED && first -> { buttons += R.string.settings to { openSettings() }; describe(s) }
+            else -> {
+                if (!gallery.mayRead()) buttons += R.string.allow_photos to { askPermission() }
+                if (store.s3() == null) buttons += R.string.connect to { openSettings() }
+                getString(if (gallery.mayRead() || !first) R.string.empty_photos else R.string.empty_start)
+            }
+        }
+        blank.visibility = if (message == null) View.GONE else View.VISIBLE
+        val text = message?.let { m -> "$page $m ${buttons.map { it.first }}" }
+        if (text == blankText) return
+        blankText = text
+        blank.removeAllViews()
+        if (message != null) blank.addView(ui.empty(icon, message, buttons.mapIndexed { i, (name, action) -> ui.button(getString(name), primary = i == 0, action = action) }),
+            FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
     }
 
     private fun showNotice() {
+        showStrip()
+        showBlank()
         notice.removeAllViews()
         news?.let { (text, undo) ->
             notice.orientation = LinearLayout.HORIZONTAL
@@ -351,28 +422,18 @@ class MainActivity : Activity() {
             notice.visibility = View.GONE
             return
         }
+        // An empty page says this itself.
         val s = gallery.status
-        val empty = currentGrid()?.photos?.isEmpty() == true
-        val first = store.synced == 0L
-        val message = when {
-            page != Page.PHOTOS && page != Page.ALBUMS && page != Page.FAVOURITES -> null
-            gallery.photos == null -> null
-            s.step == Gallery.Step.PACKS || s.step == Gallery.Step.MAKING -> describe(s)
-            s.step == Gallery.Step.WIFI && first -> getString(R.string.status_wifi_first)
-            s.step == Gallery.Step.FAILED && first -> describe(s)
-            empty && (s.step == Gallery.Step.LISTING || s.step == Gallery.Step.INDEX) -> describe(s)
-            empty && page == Page.FAVOURITES -> getString(R.string.empty_favourites)
-            empty && page == Page.PHOTOS -> getString(if (gallery.mayRead() || !first) R.string.empty_photos else R.string.empty_start)
+        val tab = page == Page.PHOTOS || page == Page.ALBUMS || page == Page.FAVOURITES
+        val message = if (!tab || gallery.photos == null || blank.visibility == View.VISIBLE || store.synced != 0L) null else when (s.step) {
+            Gallery.Step.WIFI -> getString(R.string.status_wifi_first)
+            Gallery.Step.FAILED -> describe(s)
             else -> null
         }
         notice.orientation = LinearLayout.VERTICAL
         if (message != null) {
             notice.addView(ui.notice(message))
-            if (s.step == Gallery.Step.WIFI) notice.addView(ui.button(getString(R.string.use_mobile)) { gallery.allowMobile() }, top(8))
-            if (empty && page == Page.PHOTOS) {
-                if (!gallery.mayRead()) notice.addView(ui.button(getString(R.string.allow_photos)) { askPermission() }, top(8))
-                if (store.s3() == null) notice.addView(ui.button(getString(R.string.connect)) { openSettings() }, top(8))
-            }
+            if (s.step == Gallery.Step.WIFI) notice.addView(ui.button(getString(R.string.use_mobile), primary = true) { gallery.allowMobile() }, top(8))
         }
         notice.visibility = if (message == null) View.GONE else View.VISIBLE
     }
@@ -641,18 +702,19 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(ui.surface)
             addView(header(getString(R.string.trash)) { go(Page.ALBUMS) }.apply {
-                addView(ui.flat(getString(R.string.empty_trash), ui.danger) { erase(gallery.trashed) })
+                addView(ui.flat(getString(R.string.empty_trash), ui.danger) { erase(gallery.trashed) }.also { emptyButton = it })
             })
-            addView(ui.text("", 14f, ui.muted).apply { setPadding(ui.dp(16), 0, ui.dp(16), ui.dp(4)); trashText = this })
+            addView(ui.text(getString(R.string.trash_hint), 14f, ui.muted).apply { setPadding(ui.dp(16), 0, ui.dp(16), ui.dp(4)); trashText = this })
             addView(albumGrid, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
             showTrash()
         }
     }
 
     private var trashText: android.widget.TextView? = null
+    private var emptyButton: View? = null
     private fun showTrash() {
         albumGrid.show(gallery.trashed)
-        trashText?.text = getString(if (gallery.trashed.isEmpty()) R.string.trash_empty else R.string.trash_hint)
+        for (v in listOf(trashText, emptyButton)) v?.visibility = if (gallery.trashed.isEmpty()) View.GONE else View.VISIBLE
     }
 
     // Choosing an album for the selected photos.
@@ -813,5 +875,6 @@ class MainActivity : Activity() {
     private companion object {
         const val OLD_VERSION_DAYS = 14
         const val BAR = 60      // height of the tabs in dp
+        const val STRIP = 30    // and of the progress above them
     }
 }

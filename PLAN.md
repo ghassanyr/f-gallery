@@ -103,7 +103,8 @@ opens (about 17 requests), in the background, while the last known state is alre
 - No decoding or disk access on the drawing thread. Tiles waiting for a picture show its average colour, never grey.
 - Pinch changes the number of columns. Dragging the right edge jumps to any month.
 - A photo grows out of its tile when opened, and shrinks back when swiped down.
-- Light and dark theme. `Ui.kt` and the colour files of f-maps are the starting point.
+- Light and dark theme, following the phone. Dark is a neutral near-black that does not tint the photos, with violet as
+  the only accent. Red is for deleting. `Ui.kt` came from f-maps, the colours are its own.
 
 ### Changing files safely
 
@@ -156,7 +157,8 @@ file is 0.2 MB and uses no libraries. On the real phone it read the real bucket:
 the same number that a count on the PC gives. Still open: smoothness and video on the real phone.
 
 - Build with `.\build-apk.cmd`, install with `adb install -r f-gallery.apk` or by opening the file on the phone.
-- Settings are a gear beside the album search, next to the trash icon.
+- Settings are a gear on the Photos tab and beside the album search, next to the trash icon.
+- The month stays at the top while its photos scroll below it. A tap on it while selecting takes the whole month.
 - `tools/testserver.py` runs the made-up library on a local S3 server, for the debug version of the app.
 - Animated GIF and WebP files show their first frame only.
 
