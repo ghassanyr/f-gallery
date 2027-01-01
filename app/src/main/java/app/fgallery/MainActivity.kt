@@ -191,7 +191,7 @@ class MainActivity : Activity() {
         }
         grid.lead = height
         grid.onMoved = { at, seen ->
-            row.translationY = -at
+            row.translationY = -minOf(at, height.toFloat())
             row.alpha = seen
             row.visibility = if (at < height && seen > 0) View.VISIBLE else View.INVISIBLE
         }
